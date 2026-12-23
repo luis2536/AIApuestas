@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,23 +12,38 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.BoardSize
+import com.example.domain.DidacticAcademyCatalog
 import com.example.domain.ImpliedOdds
 import com.example.domain.KellyEvaluation
 import com.example.domain.RiskBounds
@@ -46,6 +63,7 @@ import com.example.ui.theme.SafeCyan
 import com.example.ui.theme.SecondaryPurpleBorder
 import com.example.ui.theme.SecondaryPurpleFill
 import com.example.ui.theme.SurfaceBorder
+import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.WarningAmber
@@ -57,9 +75,11 @@ fun RiskEngineScreen(
     kelly: KellyEvaluation,
     onUpdateRisk: (BoardSize, Int, Int, RiskBounds) -> Unit,
     onUnlockStopLoss: () -> Unit,
+    onRunMonteCarlo: () -> Unit,
 ) {
     val bounds = uiState.riskBounds
     val isLocked = uiState.fsmState == TelemetryState.LOCKED_STOP_LOSS
+    var expandedLessonId by remember { mutableStateOf<String?>(DidacticAcademyCatalog.modules.first().id) }
 
     LazyColumn(
         modifier = Modifier
@@ -71,7 +91,7 @@ fun RiskEngineScreen(
             Spacer(modifier = Modifier.height(6.dp))
             TelemetryHeroHeader(
                 title = "Motor de Riesgo",
-                subtitle = "Odds implícitas (RTP 99.00%) y Kelly fraccional acotado",
+                subtitle = "Odds implícitas, Kelly acotado, Monte Carlo y Academia RNG",
                 state = uiState.fsmState,
             )
         }
@@ -158,44 +178,14 @@ fun RiskEngineScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile(
-                        label = "P(supervivencia)",
-                        value = String.format("%.2f%%", odds.cumulativeSurvivalProb * 100),
-                        accent = SafeCyan,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "Mult. RTP 99%",
-                        value = String.format("%.2fx", odds.rtpAdjustedMultiplier),
-                        accent = PrimaryLime,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "EV por unidad",
-                        value = String.format("%+.2f%%", odds.expectedValuePerUnit * 100),
-                        accent = if (odds.expectedValuePerUnit >= 0) PrimaryLime else DangerMagenta,
-                        modifier = Modifier.weight(1f),
-                    )
+                    MetricTile("P(superv.)", String.format("%.2f%%", odds.cumulativeSurvivalProb * 100), SafeCyan, Modifier.weight(1f))
+                    MetricTile("Mult. 99%", String.format("%.2fx", odds.rtpAdjustedMultiplier), PrimaryLime, Modifier.weight(1f))
+                    MetricTile("EV / unidad", String.format("%+.2f%%", odds.expectedValuePerUnit * 100), if (odds.expectedValuePerUnit >= 0) PrimaryLime else DangerMagenta, Modifier.weight(1f))
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile(
-                        label = "Kelly crudo",
-                        value = String.format("%.2f%%", kelly.rawKellyFraction * 100),
-                        accent = WarningAmber,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "Exposición acot.",
-                        value = String.format("%.2f%%", kelly.boundedExposurePct * 100),
-                        accent = SafeCyan,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "Stake óptimo",
-                        value = String.format("%.2f", kelly.recommendedStakeVes),
-                        accent = if (kelly.recommendedStakeVes == 0.0) WarningAmber else PrimaryLime,
-                        modifier = Modifier.weight(1f),
-                    )
+                    MetricTile("Kelly crudo", String.format("%.2f%%", kelly.rawKellyFraction * 100), WarningAmber, Modifier.weight(1f))
+                    MetricTile("Exp. acot.", String.format("%.2f%%", kelly.boundedExposurePct * 100), SafeCyan, Modifier.weight(1f))
+                    MetricTile("Stake ópt.", String.format("%.2f", kelly.recommendedStakeVes), if (kelly.recommendedStakeVes == 0.0) WarningAmber else PrimaryLime, Modifier.weight(1f))
                 }
                 kelly.warning?.let { warning ->
                     Surface(
@@ -204,13 +194,82 @@ fun RiskEngineScreen(
                         border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.7f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = warning,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = WarningAmber,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                        Text(text = warning, style = MaterialTheme.typography.bodySmall, color = WarningAmber, modifier = Modifier.padding(12.dp))
                     }
+                }
+            }
+        }
+
+        // Didactic Monte Carlo Variance Lab
+        item {
+            TelemetryCard(borderColor = SecondaryPurpleBorder.copy(alpha = 0.7f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Laboratorio Monte Carlo (Educativo)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text("120 trayectorias × 80 rondas · RNG independiente RTP 99%", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                    Icon(Icons.Filled.ShowChart, contentDescription = null, tint = SafeCyan)
+                }
+                PrimaryLimeButton(
+                    text = "Simular varianza RNG",
+                    icon = Icons.Filled.ShowChart,
+                    testTag = "btn_run_monte_carlo",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onRunMonteCarlo,
+                )
+
+                uiState.lastMonteCarlo?.let { mc ->
+                    val allVals = mc.sampleCurves.flatten() + listOf(mc.initialBankrollVes)
+                    val minVal = (allVals.minOrNull() ?: 0.0) * 0.96
+                    val maxVal = ((allVals.maxOrNull() ?: 1.0) * 1.04).coerceAtLeast(minVal + 1.0)
+                    val curveColors = listOf(SafeCyan, PrimaryLime, SecondaryPurpleBorder, WarningAmber, DangerMagenta, Color(0xFF38BDF8))
+
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(148.dp),
+                    ) {
+                        val baseNorm = ((mc.initialBankrollVes - minVal) / (maxVal - minVal)).toFloat()
+                        val baseY = size.height - baseNorm * (size.height - 16f) - 8f
+                        drawLine(
+                            color = TextMuted.copy(alpha = 0.55f),
+                            start = Offset(0f, baseY),
+                            end = Offset(size.width, baseY),
+                            strokeWidth = 2f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
+                        )
+                        mc.sampleCurves.forEachIndexed { idx, curve ->
+                            if (curve.size < 2) return@forEachIndexed
+                            val path = Path()
+                            curve.forEachIndexed { stepIdx, v ->
+                                val x = (stepIdx.toFloat() / mc.roundsPerTrial.coerceAtLeast(1)) * size.width
+                                val nY = ((v - minVal) / (maxVal - minVal)).toFloat()
+                                val y = size.height - nY * (size.height - 16f) - 8f
+                                if (stepIdx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(
+                                path = path,
+                                color = curveColors[idx % curveColors.size].copy(alpha = 0.78f),
+                                style = Stroke(width = 3f),
+                            )
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("P10", String.format("%.0f", mc.p10FinalBankroll), DangerMagenta, Modifier.weight(1f))
+                        MetricTile("Media", String.format("%.0f", mc.meanFinalBankroll), WarningAmber, Modifier.weight(1f))
+                        MetricTile("P90", String.format("%.0f", mc.p90FinalBankroll), PrimaryLime, Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile("Hit SL", String.format("%.0f%%", mc.stopLossHitRate * 100), DangerMagenta, Modifier.weight(1f))
+                        MetricTile("Hit TP", String.format("%.0f%%", mc.takeProfitHitRate * 100), PrimaryLime, Modifier.weight(1f))
+                        MetricTile("DD Medio", String.format("%.1f%%", mc.meanMaxDrawdownPct * 100), SafeCyan, Modifier.weight(1f))
+                    }
+                    Text(mc.didacticNote, style = MaterialTheme.typography.bodySmall, color = TextMuted)
                 }
             }
         }
@@ -276,6 +335,57 @@ fun RiskEngineScreen(
                                 Text(String.format("%.2fx", rowOdds.rtpAdjustedMultiplier), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold), color = PrimaryLime)
                                 Text(String.format("%+.1f%%", rowOdds.expectedValuePerUnit * 100), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = DangerMagenta)
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Didactic Academy Modules
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                Icon(Icons.Filled.School, contentDescription = null, tint = PrimaryLime)
+                Text("Academia Didáctica · Telemetría & RNG", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            }
+        }
+
+        items(DidacticAcademyCatalog.modules, key = { it.id }) { lesson ->
+            val expanded = expandedLessonId == lesson.id
+            Surface(
+                color = SurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, if (expanded) SafeCyan else SurfaceBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expandedLessonId = if (expanded) null else lesson.id }
+                    .testTag("lesson_${lesson.id}"),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(lesson.title, style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+                        Text(lesson.category, style = MaterialTheme.typography.labelSmall, color = SafeCyan)
+                    }
+                    if (expanded) {
+                        Text(lesson.summary, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                        Surface(
+                            color = BgObsidian,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, SurfaceBorder),
+                        ) {
+                            Text(
+                                text = lesson.formula,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = PrimaryLime,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
                         }
                     }
                 }

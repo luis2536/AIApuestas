@@ -7,6 +7,7 @@ import com.example.data.local.RoundEntity
 import com.example.data.local.SecolaiContractEntity
 import com.example.data.local.SessionEntity
 import com.example.data.local.TeleportDatabase
+import com.example.domain.BackendHealthStatus
 import com.example.domain.ConnectorSecurity
 import com.example.domain.GeminiProbeResult
 import com.example.domain.RiskBounds
@@ -147,6 +148,83 @@ class TeleportRepository(private val db: TeleportDatabase) {
     suspend fun updateContractValidation(entity: SecolaiContractEntity, isValid: Boolean, notes: String) {
         db.contractDao().upsert(entity.copy(isValid = isValid, validationNotes = notes))
     }
+
+    suspend fun checkBackendHealth(baseUrl: String): BackendHealthStatus =
+        withContext(Dispatchers.IO) {
+            if (!ConnectorSecurity.validateBackendUrl(baseUrl)) {
+                return@withContext BackendHealthStatus(
+                    reachable = false,
+                    version = "—",
+                    rtpDeclared = 0.99,
+                    circuitOpen = false,
+                    requestsTotal = 0L,
+                    message = "URL inválida. Usa http://10.0.2.2:8080 (emulador) o https:// público.",
+                )
+            }
+            val endpoint = baseUrl.trimEnd('/') + "/health"
+            try {
+                val req = Request.Builder().url(endpoint).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext BackendHealthStatus(
+                            reachable = false,
+                            version = "—",
+                            rtpDeclared = 0.99,
+                            circuitOpen = false,
+                            requestsTotal = 0L,
+                            message = "Backend respondió HTTP ${resp.code}",
+                        )
+                    }
+                    val json = JSONObject(body.ifBlank { "{}" })
+                    BackendHealthStatus(
+                        reachable = true,
+                        version = json.optString("version", "0.1.0"),
+                        rtpDeclared = json.optDouble("rtp_declared", 0.99),
+                        circuitOpen = json.optBoolean("gemini_circuit_open", false),
+                        requestsTotal = json.optLong("requests_total", 0L),
+                        message = "Conectado · api_server v${json.optString("version", "0.1.0")}",
+                    )
+                }
+            } catch (e: Exception) {
+                BackendHealthStatus(
+                    reachable = false,
+                    version = "—",
+                    rtpDeclared = 0.99,
+                    circuitOpen = false,
+                    requestsTotal = 0L,
+                    message = "Offline local (${e.javaClass.simpleName}). Motor en dispositivo activo.",
+                )
+            }
+        }
+
+    suspend fun syncSessionToBackend(baseUrl: String, session: SessionEntity): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (!ConnectorSecurity.validateBackendUrl(baseUrl)) {
+                return@withContext Result.failure(IllegalArgumentException("URL de backend inválida."))
+            }
+            val endpoint = baseUrl.trimEnd('/') + "/api/v1/sessions"
+            val body = JSONObject()
+                .put("label", session.label)
+                .put("initial_bankroll", session.initialBankroll)
+                .put("stop_loss_ves", session.stopLossVes)
+                .put("take_profit_ves", session.takeProfitVes)
+                .put("max_exposure_pct", session.maxExposurePct)
+                .put("kelly_fraction", session.kellyFraction)
+                .toString()
+            try {
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) Result.success("Sesión '${session.label}' sincronizada con Rust SQLite (HTTP ${resp.code}).")
+                    else Result.failure(RuntimeException("Error sync HTTP ${resp.code}"))
+                }
+            } catch (e: Exception) {
+                Result.failure(RuntimeException("Backend Rust inaccesible (${e.javaClass.simpleName})."))
+            }
+        }
 
     suspend fun testGeminiViaRustProxy(config: VaultSessionConfig, sessionId: String?): GeminiProbeResult =
         withContext(Dispatchers.IO) {

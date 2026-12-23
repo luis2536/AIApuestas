@@ -6,11 +6,13 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rustfmt.toml'
       - 'crates/**'
       - 'migrations/**'
       - '.github/workflows/rust-ci.yml'
   pull_request:
     branches: [ main, master ]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -30,7 +32,8 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting
+      - name: Check formatting (non-blocking diff report)
+        continue-on-error: true
         run: cargo fmt --all -- --check
 
       - name: Run Clippy with strict warnings

@@ -139,6 +139,10 @@ pub fn mask_secret(secret: &str) -> String {
     }
 }
 
+fn jitter_ms() -> u64 {
+    rand::thread_rng().gen_range(0..80)
+}
+
 pub async fn retry_with_backoff<F, Fut, T>(max_attempts: u32, mut op: F) -> Result<T, ConnectorError>
 where
     F: FnMut() -> Fut,
@@ -152,8 +156,7 @@ where
                 last_err = Some(e);
                 if attempt + 1 < max_attempts {
                     let base_ms = 120u64.saturating_mul(1 << attempt);
-                    let jitter = rand::thread_rng().gen_range(0..80);
-                    tokio::time::sleep(Duration::from_millis(base_ms + jitter)).await;
+                    tokio::time::sleep(Duration::from_millis(base_ms + jitter_ms())).await;
                 }
             }
         }

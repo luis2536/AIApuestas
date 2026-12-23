@@ -1,37 +1,29 @@
-use axum::{
-    extract::{ConnectInfo, Query, State},
-    http::{Method, StatusCode},
-    response::IntoResponse,
-    routing::{get, post},
-    Json, Router,
-};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{Method, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use chrono::Utc;
-use connectors::{
-    mask_secret, GeminiClient, VisionAuditPort, WebhookDispatcher, WhatsAppClient,
-};
+use connectors::{mask_secret, GeminiClient, VisionAuditPort, WebhookDispatcher, WhatsAppClient};
 use core_telemetry::{
-    compute_implied_odds, evaluate_bounded_kelly, BoardSize, RiskBounds, TELEPORT_DECLARED_RTP,
+    academy_modules, compute_implied_odds, evaluate_bounded_kelly, run_monte_carlo_variance_sim,
+    BoardSize, MonteCarloRequest, RiskBounds, RoundOutcome, TELEPORT_DECLARED_RTP,
 };
 use secolai_johnson::secolai_johnson_contracts::{
     create_signed_contract, json_schema as contract_json_schema, validate_contract, Contract,
     TelemetryRule,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
-    time::{Duration, Instant},
-};
 use storage_sqlite::{DeliveryLog, StoredRoi, TelemetryRepository};
-use tower_http::{
-    cors::{Any, CorsLayer},
-    limit::RequestBodyLimitLayer,
-    trace::TraceLayer,
-};
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 use vision_roi::parse_frame_local;
 
@@ -57,8 +49,28 @@ struct CreateSessionReq {
     kelly_fraction: f64,
 }
 
-fn default_exposure() -> f64 { 0.02 }
-fn default_kelly() -> f64 { 0.25 }
+#[derive(Deserialize)]
+struct RecordRoundReq {
+    board_size: String,
+    bad_portals: u8,
+    steps_cleared: u8,
+    stake_ves: f64,
+    outcome: RoundOutcome,
+    #[serde(default)]
+    notes: String,
+}
+
+fn default_exposure() -> f64 {
+    0.02
+}
+
+fn default_kelly() -> f64 {
+    0.25
+}
+
+fn default_dhash_threshold() -> u32 {
+    6
+}
 
 #[derive(Deserialize)]
 struct OddsQuery {
@@ -77,8 +89,6 @@ struct FrameAnalyzeReq {
     #[serde(default = "default_dhash_threshold")]
     dhash_threshold: u32,
 }
-
-fn default_dhash_threshold() -> u32 { 6 }
 
 #[derive(Deserialize)]
 struct CreateContractReq {
@@ -120,6 +130,7 @@ struct ExportQuery {
 #[derive(Serialize)]
 struct HealthResponse {
     status: &'static str,
+    version: &'static str,
     rng_notice: &'static str,
     rtp_declared: f64,
     gemini_circuit_open: bool,
@@ -174,7 +185,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .route("/metrics", get(metrics))
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
+        .route(
+            "/api/v1/sessions/{id}/rounds",
+            get(list_session_rounds).post(create_session_round),
+        )
+        .route("/api/v1/sessions/{id}/stats", get(get_session_stats))
         .route("/api/v1/odds", get(get_odds))
+        .route("/api/v1/simulation/monte-carlo", post(run_monte_carlo))
+        .route("/api/v1/academy/modules", get(get_academy_modules))
         .route("/api/v1/frames/analyze", post(analyze_frame))
         .route("/api/v1/rois", get(list_rois).post(upsert_roi))
         .route(
@@ -192,7 +210,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/connectors/gemini/test", post(test_gemini))
         .route("/api/v1/connectors/webhook/test", post(test_webhook))
         .route("/api/v1/connectors/whatsapp/send", post(send_whatsapp))
+        .route("/api/v1/connectors/deliveries", get(list_deliveries))
         .route("/api/v1/export/csv", get(export_csv))
+        .route("/api/v1/export/json", get(export_json))
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
@@ -212,6 +232,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
     let total = state.requests_total.fetch_add(1, Ordering::Relaxed) + 1;
     Json(HealthResponse {
         status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
         rng_notice: "Server-side RNG (RTP 99.00%). No deterministic predictors.",
         rtp_declared: TELEPORT_DECLARED_RTP,
         gemini_circuit_open: state.gemini.circuit_open(),
@@ -222,15 +243,37 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
     let total = state.requests_total.load(Ordering::Relaxed);
-    let cb_open = if state.gemini.circuit_open() { 1 } else { 0 };
+    let cb_open = i32::from(state.gemini.circuit_open());
     format!(
-        "# HELP teleport_requests_total Total HTTP requests\n# TYPE teleport_requests_total counter\nteleport_requests_total {total}\n# HELP teleport_gemini_circuit_open Gemini circuit breaker open flag\n# TYPE teleport_gemini_circuit_open gauge\nteleport_gemini_circuit_open {cb_open}\n"
+        "# HELP teleport_requests_total Total HTTP requests\n\
+         # TYPE teleport_requests_total counter\n\
+         teleport_requests_total {total}\n\
+         # HELP teleport_gemini_circuit_open Gemini circuit breaker open flag\n\
+         # TYPE teleport_gemini_circuit_open gauge\n\
+         teleport_gemini_circuit_open {cb_open}\n"
     )
+}
+
+async fn get_academy_modules() -> impl IntoResponse {
+    Json(serde_json::json!({ "modules": academy_modules() }))
+}
+
+async fn run_monte_carlo(Json(req): Json<MonteCarloRequest>) -> impl IntoResponse {
+    match run_monte_carlo_variance_sim(&req) {
+        Ok(res) => (StatusCode::OK, Json(serde_json::json!(res))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
 }
 
 async fn list_sessions(State(state): State<AppState>) -> impl IntoResponse {
     match state.repo.list_sessions().await {
-        Ok(sessions) => (StatusCode::OK, Json(serde_json::json!({ "sessions": sessions }))),
+        Ok(sessions) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "sessions": sessions })),
+        ),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -261,6 +304,91 @@ async fn create_session(
         .await
     {
         Ok(session) => (StatusCode::CREATED, Json(serde_json::json!(session))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn list_session_rounds(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> impl IntoResponse {
+    match state.repo.list_rounds(&session_id).await {
+        Ok(rounds) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "session_id": session_id, "rounds": rounds })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn create_session_round(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    Json(req): Json<RecordRoundReq>,
+) -> impl IntoResponse {
+    if req.stake_ves <= 0.0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "stake_ves must be positive" })),
+        );
+    }
+    let board = if req.board_size.eq_ignore_ascii_case("large") {
+        BoardSize::Large
+    } else {
+        BoardSize::Small
+    };
+    let odds = match compute_implied_odds(
+        board,
+        req.bad_portals,
+        req.steps_cleared.max(1),
+        TELEPORT_DECLARED_RTP,
+    ) {
+        Ok(o) => o,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+        }
+    };
+    match state
+        .repo
+        .insert_round(
+            &session_id,
+            board,
+            req.bad_portals,
+            req.steps_cleared,
+            req.stake_ves,
+            req.outcome,
+            &odds,
+            &req.notes,
+        )
+        .await
+    {
+        Ok(round) => (StatusCode::CREATED, Json(serde_json::json!(round))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn get_session_stats(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> impl IntoResponse {
+    match state.repo.compute_session_stats(&session_id).await {
+        Ok(Some(stats)) => (StatusCode::OK, Json(serde_json::json!(stats))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        ),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -306,7 +434,11 @@ async fn get_odds(Query(q): Query<OddsQuery>) -> impl IntoResponse {
 async fn analyze_frame(Json(req): Json<FrameAnalyzeReq>) -> impl IntoResponse {
     let bytes: Vec<u8> = (0..req.sample_bytes_hex.len())
         .step_by(2)
-        .filter_map(|i| req.sample_bytes_hex.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok()))
+        .filter_map(|i| {
+            req.sample_bytes_hex
+                .get(i..i + 2)
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+        })
         .collect();
     let prev = req
         .previous_dhash_hex
@@ -338,7 +470,10 @@ async fn upsert_roi(
         roi.id = Uuid::new_v4().to_string();
     }
     match state.repo.upsert_roi(&roi).await {
-        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "saved": true, "roi": roi }))),
+        Ok(_) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "saved": true, "roi": roi })),
+        ),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -394,6 +529,19 @@ async fn validate_contract_endpoint(Json(contract): Json<Contract>) -> impl Into
     (code, Json(report))
 }
 
+async fn list_deliveries(State(state): State<AppState>) -> impl IntoResponse {
+    match state.repo.list_deliveries().await {
+        Ok(items) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "deliveries": items })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
 async fn test_gemini(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -418,7 +566,7 @@ async fn test_gemini(
         .test_or_analyze(
             effective_key,
             &model,
-            "Verify JSON telemetry schema readiness for RNG 99.00% auditing only. Do not predict outcomes.",
+            "Verify JSON telemetry schema readiness for RNG 99.00% auditing only.",
         )
         .await;
 
@@ -428,7 +576,9 @@ async fn test_gemini(
             id: Uuid::new_v4().to_string(),
             session_id: None,
             connector_type: "gemini_test".to_string(),
-            target_masked: effective_key.map(mask_secret).unwrap_or_else(|| "local_fallback".to_string()),
+            target_masked: effective_key
+                .map(mask_secret)
+                .unwrap_or_else(|| "local_fallback".to_string()),
             event_type: "connection_test".to_string(),
             hmac_signature: None,
             http_status: Some(if out.fallback_used { 503 } else { 200 }),
@@ -452,7 +602,9 @@ async fn test_webhook(
     Json(req): Json<WebhookTestReq>,
 ) -> impl IntoResponse {
     let start = Instant::now();
-    let event_type = req.event_type.unwrap_or_else(|| "session_audit".to_string());
+    let event_type = req
+        .event_type
+        .unwrap_or_else(|| "session_audit".to_string());
     match state
         .webhook
         .send_signed(&req.target_url, &req.hmac_secret, &event_type, &req.payload)
@@ -468,7 +620,7 @@ async fn test_webhook(
                     target_masked: mask_secret(&req.target_url),
                     event_type,
                     hmac_signature: Some(sig.clone()),
-                    http_status: Some(status as i64),
+                    http_status: Some(i64::from(status)),
                     success: (200..300).contains(&status),
                     fallback_used: false,
                     latency_ms: start.elapsed().as_millis() as i64,
@@ -515,7 +667,7 @@ async fn send_whatsapp(
                     target_masked: mask_secret(&req.recipient),
                     event_type: req.event_type,
                     hmac_signature: None,
-                    http_status: Some(status as i64),
+                    http_status: Some(i64::from(status)),
                     success: (200..300).contains(&status),
                     fallback_used: false,
                     latency_ms: start.elapsed().as_millis() as i64,
@@ -544,5 +696,22 @@ async fn export_csv(
         )
             .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn export_json(
+    State(state): State<AppState>,
+    Query(q): Query<ExportQuery>,
+) -> impl IntoResponse {
+    match state.repo.export_session_json(&q.session_id).await {
+        Ok(Some(payload)) => (StatusCode::OK, Json(payload)),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
     }
 }

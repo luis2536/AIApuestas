@@ -84,4 +84,34 @@ class TelemetryEngineTest {
         val sig = ConnectorSecurity.hmacSha256Hex("secret", "{\"ok\":true}".toByteArray())
         assertEquals(64, sig.length)
     }
+
+    @Test
+    fun monteCarloVarianceSimulationIsReproducibleAndEducational() {
+        val r1 = com.example.domain.MonteCarloSimulator.runVarianceSimulation(
+            initialBankrollVes = 1000.0,
+            stakeVes = 20.0,
+            boardSize = BoardSize.SMALL,
+            badPortals = 1,
+            step = 1,
+            roundsPerTrial = 60,
+            trials = 60,
+            bounds = RiskBounds(stopLossVes = 200.0, takeProfitVes = 200.0),
+            seed = 12345L,
+        )
+        val r2 = com.example.domain.MonteCarloSimulator.runVarianceSimulation(
+            initialBankrollVes = 1000.0,
+            stakeVes = 20.0,
+            boardSize = BoardSize.SMALL,
+            badPortals = 1,
+            step = 1,
+            roundsPerTrial = 60,
+            trials = 60,
+            bounds = RiskBounds(stopLossVes = 200.0, takeProfitVes = 200.0),
+            seed = 12345L,
+        )
+        assertEquals(r1.meanFinalBankroll, r2.meanFinalBankroll, 1e-6)
+        assertTrue(r1.theoreticalEvPerRound < 0.0)
+        assertTrue(r1.sampleCurves.isNotEmpty())
+        assertTrue(com.example.domain.DidacticAcademyCatalog.modules.size >= 6)
+    }
 }

@@ -121,3 +121,36 @@ data class VaultSessionConfig(
     val whatsappRecipient: String = "",
     val autoPerRoundWhatsAppBlocked: Boolean = true,
 )
+
+data class MonteCarloResult(
+    val trialsRun: Int,
+    val roundsPerTrial: Int,
+    val initialBankrollVes: Double,
+    val theoreticalEvPerRound: Double,
+    val meanFinalBankroll: Double,
+    val medianFinalBankroll: Double,
+    val p10FinalBankroll: Double,
+    val p90FinalBankroll: Double,
+    val stopLossHitRate: Double,
+    val takeProfitHitRate: Double,
+    val meanMaxDrawdownPct: Double,
+    val sampleCurves: List<List<Double>>,
+    val didacticNote: String,
+)
+
+data class AcademyLesson(
+    val id: String,
+    val title: String,
+    val category: String,
+    val summary: String,
+    val formula: String,
+)
+
+data class BackendHealthStatus(
+    val reachable: Boolean,
+    val version: String,
+    val rtpDeclared: Double,
+    val circuitOpen: Boolean,
+    val requestsTotal: Long,
+    val message: String,
+)

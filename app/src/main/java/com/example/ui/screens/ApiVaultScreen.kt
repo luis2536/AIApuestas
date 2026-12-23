@@ -61,6 +61,8 @@ fun ApiVaultScreen(
     uiState: TelemetryUiState,
     deliveries: List<ConnectorDeliveryEntity>,
     onUpdateConfig: ((VaultSessionConfig) -> VaultSessionConfig) -> Unit,
+    onCheckHealth: () -> Unit,
+    onSyncSession: () -> Unit,
     onTestGemini: () -> Unit,
     onSendWebhook: () -> Unit,
     onSendWhatsApp: (String) -> Unit,
@@ -132,6 +134,36 @@ fun ApiVaultScreen(
                             selected = cfg.geminiModel == m,
                             onClick = { onUpdateConfig { it.copy(geminiModel = m) } },
                             label = { Text(m.removePrefix("gemini-"), style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    SecondaryVioletButton(
+                        text = "Ping /health",
+                        testTag = "btn_backend_health",
+                        enabled = !uiState.isBusy,
+                        modifier = Modifier.weight(1f),
+                        onClick = onCheckHealth,
+                    )
+                    SecondaryVioletButton(
+                        text = "Sync sesión",
+                        testTag = "btn_sync_session",
+                        enabled = !uiState.isBusy,
+                        onClick = onSyncSession,
+                    )
+                }
+                uiState.backendHealth?.let { h ->
+                    Surface(
+                        color = BgObsidian,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (h.reachable) PrimaryLime else WarningAmber),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "${h.message} · Req=${h.requestsTotal} · CB=${if (h.circuitOpen) "OPEN" else "CLOSED"}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = if (h.reachable) PrimaryLime else WarningAmber,
+                            modifier = Modifier.padding(10.dp),
                         )
                     }
                 }

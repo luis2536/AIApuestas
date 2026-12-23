@@ -85,6 +85,7 @@ fun BrowserLiveScreen(
     detections: List<FrameDetectionEntity>,
     onBitmapSelected: (android.graphics.Bitmap) -> Unit,
     onCaptureAnalyze: () -> Unit,
+    onToggleAutoSample: () -> Unit,
     onToggleCalibrate: () -> Unit,
     onSelectRoi: (String) -> Unit,
     onNudgeRoi: (Float, Float, Float, Float) -> Unit,
@@ -238,17 +239,28 @@ fun BrowserLiveScreen(
                     )
                 }
 
-                SecondaryVioletButton(
-                    text = "Cargar frame / captura (Photo Picker)",
-                    icon = Icons.Filled.AddPhotoAlternate,
-                    testTag = "btn_pick_frame",
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        pickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                )
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SecondaryVioletButton(
+                        text = if (uiState.isAutoSampling) "Detener Auto (${String.format("%.1f", uiState.targetFps)} FPS)" else "Auto-Muestreo FPS",
+                        testTag = "btn_toggle_auto_sample",
+                        enabled = !isLocked,
+                        modifier = Modifier.weight(1f),
+                        onClick = onToggleAutoSample,
+                    )
+                    SecondaryVioletButton(
+                        text = "Photo Picker",
+                        icon = Icons.Filled.AddPhotoAlternate,
+                        testTag = "btn_pick_frame",
+                        onClick = {
+                            pickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                    )
+                }
 
                 Surface(
                     color = BgObsidian,

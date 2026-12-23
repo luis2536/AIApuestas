@@ -101,4 +101,34 @@ export class TelemetryApiClient {
       }),
     });
   }
+
+  public academyModules(): Promise<unknown> {
+    return this.request("/api/v1/academy/modules");
+  }
+
+  public listDeliveries(): Promise<unknown> {
+    return this.request("/api/v1/connectors/deliveries");
+  }
+
+  public runMonteCarlo(boardSize: string, badPortals: number, step: number, bankroll: number): Promise<unknown> {
+    return this.request("/api/v1/simulation/monte-carlo", {
+      method: "POST",
+      body: JSON.stringify({
+        initial_bankroll: bankroll,
+        stake_ves: Math.max(1, bankroll * 0.02),
+        board_size: boardSize,
+        bad_portals: badPortals,
+        step,
+        rounds_per_trial: 80,
+        trials: 120,
+        stop_loss_ves: bankroll * 0.2,
+        take_profit_ves: bankroll * 0.3,
+        seed: 42,
+      }),
+    });
+  }
+
+  public exportJson(sessionId: string): Promise<unknown> {
+    return this.request(`/api/v1/export/json?session_id=${encodeURIComponent(sessionId)}`);
+  }
 }

@@ -361,3 +361,145 @@ object ConnectorSecurity {
         }
     }
 }
+
+object MonteCarloSimulator {
+    private fun nextUnitDouble(state: LongArray): Double {
+        var x = state[0]
+        x = x xor (x ushr 12)
+        x = x xor (x shl 25)
+        x = x xor (x ushr 27)
+        state[0] = x
+        val mixed = x * 0x2545F4914F6CDD1DL
+        val unsigned = mixed ushr 11
+        return unsigned.toDouble() / (1L shl 53).toDouble()
+    }
+
+    /**
+     * Simulación educativa de varianza RNG independiente (RTP 99.00%).
+     * NO predice rondas futuras; demuestra dispersión estadística y deriva esperada negativa.
+     */
+    fun runVarianceSimulation(
+        initialBankrollVes: Double,
+        stakeVes: Double,
+        boardSize: BoardSize,
+        badPortals: Int,
+        step: Int,
+        roundsPerTrial: Int = 80,
+        trials: Int = 120,
+        bounds: RiskBounds = RiskBounds(),
+        seed: Long = 0x517CC1B727220A95L,
+    ): MonteCarloResult {
+        val safeBank = max(10.0, initialBankrollVes)
+        val safeStake = stakeVes.coerceIn(1.0, safeBank)
+        val safeTrials = trials.coerceIn(20, 400)
+        val safeRounds = roundsPerTrial.coerceIn(15, 250)
+        val odds = TelemetryMath.computeImpliedOdds(boardSize, badPortals, step, bounds.rtpDeclared)
+        val rngState = longArrayOf(if (seed == 0L) 1L else seed)
+
+        val finals = DoubleArray(safeTrials)
+        val sampleCurves = mutableListOf<List<Double>>()
+        var slHits = 0
+        var tpHits = 0
+        var ddSum = 0.0
+
+        for (t in 0 until safeTrials) {
+            var bank = safeBank
+            var peak = bank
+            var maxDd = 0.0
+            val curve = if (t < 6) ArrayList<Double>(safeRounds + 1).apply { add(bank) } else null
+
+            for (r in 0 until safeRounds) {
+                if (bank < safeStake) break
+                val pnl = if (nextUnitDouble(rngState) < odds.cumulativeSurvivalProb) {
+                    safeStake * (odds.rtpAdjustedMultiplier - 1.0)
+                } else {
+                    -safeStake
+                }
+                bank = max(0.0, bank + pnl)
+                if (bank > peak) peak = bank
+                if (peak > 0.0) maxDd = max(maxDd, (peak - bank) / peak)
+                curve?.add(bank)
+                if (bounds.stopLossVes > 0.0 && safeBank - bank >= bounds.stopLossVes) {
+                    slHits++
+                    break
+                }
+                if (bounds.takeProfitVes > 0.0 && bank - safeBank >= bounds.takeProfitVes) {
+                    tpHits++
+                    break
+                }
+            }
+            if (curve != null) sampleCurves.add(curve)
+            ddSum += maxDd
+            finals[t] = bank
+        }
+
+        finals.sort()
+        val mean = finals.average()
+        val median = finals[safeTrials / 2]
+        val p10 = finals[(safeTrials * 0.10).toInt().coerceIn(0, safeTrials - 1)]
+        val p90 = finals[(safeTrials * 0.90).toInt().coerceIn(0, safeTrials - 1)]
+
+        return MonteCarloResult(
+            trialsRun = safeTrials,
+            roundsPerTrial = safeRounds,
+            initialBankrollVes = safeBank,
+            theoreticalEvPerRound = odds.expectedValuePerUnit * safeStake,
+            meanFinalBankroll = mean,
+            medianFinalBankroll = median,
+            p10FinalBankroll = p10,
+            p90FinalBankroll = p90,
+            stopLossHitRate = slHits.toDouble() / safeTrials,
+            takeProfitHitRate = tpHits.toDouble() / safeTrials,
+            meanMaxDrawdownPct = ddSum / safeTrials,
+            sampleCurves = sampleCurves,
+            didacticNote = "Simulación educativa RNG: incluso si el percentil 90 termina en positivo por varianza corta, la media teórica converge por debajo del saldo inicial por el margen de la casa (RTP ${String.format("%.2f%%", bounds.rtpDeclared * 100)}).",
+        )
+    }
+}
+
+object DidacticAcademyCatalog {
+    val modules: List<AcademyLesson> = listOf(
+        AcademyLesson(
+            id = "rng-independence",
+            title = "Independencia RNG y Falacia del Jugador",
+            category = "Probabilidad",
+            summary = "Cada ronda se genera en el servidor sin memoria de resultados anteriores. Una racha de pérdidas no aumenta la probabilidad de acierto siguiente.",
+            formula = "P(Aₙ | Aₙ₋₁) = P(Aₙ)",
+        ),
+        AcademyLesson(
+            id = "rtp-house-edge",
+            title = "RTP 99.00% y Esperanza Negativa",
+            category = "Matemática",
+            summary = "El redondeo del multiplicador y el margen del 1% hacen que el valor esperado por apuesta sea negativo en cualquier profundidad de tablero.",
+            formula = "EV = p · m − 1 ≤ −0.01",
+        ),
+        AcademyLesson(
+            id = "bounded-kelly",
+            title = "Kelly Fraccional Acotado",
+            category = "Riesgo",
+            summary = "Con EV ≤ 0 la exposición óptima matemática es 0.00%. Si se evalúa una ventaja hipotética, el criterio se acota con fracción k y tope máximo.",
+            formula = "f* = max(0, min(fₘₐₓ, k · (bp − q) / b))",
+        ),
+        AcademyLesson(
+            id = "dhash-vision",
+            title = "dHash64 y Deduplicación Perceptual",
+            category = "Visión",
+            summary = "Convierte el frame en una cuadrícula de luminancia 9×8 para comparar gradientes y omitir capturas idénticas mediante distancia de Hamming.",
+            formula = "Δ = popcount(hₜ ⊕ hₜ₋₁)",
+        ),
+        AcademyLesson(
+            id = "secolai-sha256",
+            title = "Integridad SHA-256 en Contratos",
+            category = "Auditoría",
+            summary = "Serializa reglas visuales y límites de riesgo en JSON canónico; cualquier alteración rompe el checksum SHA-256.",
+            formula = "H = SHA256(canonical_json(contract))",
+        ),
+        AcademyLesson(
+            id = "hmac-ssrf",
+            title = "Webhooks HMAC-SHA256 y Anti-SSRF",
+            category = "Seguridad",
+            summary = "Firma cada entrega saliente con X-Signature-HMAC-SHA256 y bloquea destinos loopback, privados o metadatos cloud.",
+            formula = "Sig = HMAC_SHA256(secret, body)",
+        ),
+    )
+}

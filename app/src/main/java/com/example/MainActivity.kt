@@ -186,6 +186,7 @@ private fun TeleportTelemetryApp(viewModel: TelemetryViewModel = viewModel()) {
                                 detections = detections,
                                 onBitmapSelected = viewModel::onBitmapLoaded,
                                 onCaptureAnalyze = viewModel::captureAndAnalyzeFrame,
+                                onToggleAutoSample = viewModel::toggleAutoSampling,
                                 onToggleCalibrate = viewModel::toggleCalibrationMode,
                                 onSelectRoi = viewModel::selectRoi,
                                 onNudgeRoi = viewModel::nudgeSelectedRoi,
@@ -210,6 +211,7 @@ private fun TeleportTelemetryApp(viewModel: TelemetryViewModel = viewModel()) {
                                 kelly = viewModel.computeCurrentKelly(),
                                 onUpdateRisk = viewModel::updateRiskParameters,
                                 onUnlockStopLoss = viewModel::unlockStopLossLatch,
+                                onRunMonteCarlo = { viewModel.runMonteCarloSimulation() },
                             )
 
                             AppTab.CONTRACTS -> SecolaiContractsScreen(
@@ -223,6 +225,8 @@ private fun TeleportTelemetryApp(viewModel: TelemetryViewModel = viewModel()) {
                                 uiState = uiState,
                                 deliveries = deliveries,
                                 onUpdateConfig = viewModel::updateVaultConfig,
+                                onCheckHealth = viewModel::checkBackendHealth,
+                                onSyncSession = viewModel::syncActiveSessionToBackend,
                                 onTestGemini = viewModel::testGeminiConnection,
                                 onSendWebhook = viewModel::sendWebhookTest,
                                 onSendWhatsApp = viewModel::sendManualWhatsAppSummary,

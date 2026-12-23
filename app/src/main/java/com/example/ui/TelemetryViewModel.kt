@@ -12,6 +12,7 @@ import com.example.data.local.RoundEntity
 import com.example.data.local.SecolaiContractEntity
 import com.example.data.local.SessionEntity
 import com.example.data.local.TeleportDatabase
+import com.example.domain.BackendHealthStatus
 import com.example.domain.BoardSize
 import com.example.domain.ContractValidationResult
 import com.example.domain.DropOldestFrameQueue
@@ -19,6 +20,8 @@ import com.example.domain.FrameQueueSnapshot
 import com.example.domain.GeminiProbeResult
 import com.example.domain.ImpliedOdds
 import com.example.domain.KellyEvaluation
+import com.example.domain.MonteCarloResult
+import com.example.domain.MonteCarloSimulator
 import com.example.domain.RiskBounds
 import com.example.domain.RoundOutcome
 import com.example.domain.SecolaiJohnsonEngine
@@ -28,6 +31,8 @@ import com.example.domain.TelemetryState
 import com.example.domain.VaultSessionConfig
 import com.example.domain.VisionRoiEngine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.util.UUID
@@ -64,12 +70,16 @@ data class TelemetryUiState(
     val contractStatusMessage: String? = null,
     val historyStatusMessage: String? = null,
     val isBusy: Boolean = false,
+    val isAutoSampling: Boolean = false,
+    val lastMonteCarlo: MonteCarloResult? = null,
+    val backendHealth: BackendHealthStatus? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TelemetryViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = TeleportRepository(TeleportDatabase.getInstance(application))
     private val frameQueue = DropOldestFrameQueue<String>(capacity = 8)
+    private var samplingJob: Job? = null
 
     private val _uiState = MutableStateFlow(TelemetryUiState())
     val uiState: StateFlow<TelemetryUiState> = _uiState.asStateFlow()
@@ -509,10 +519,87 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun toggleAutoSampling() {
+        if (_uiState.value.isAutoSampling) {
+            stopAutoSampling()
+            return
+        }
+        if (_uiState.value.fsmState == TelemetryState.LOCKED_STOP_LOSS) return
+        _uiState.update { it.copy(isAutoSampling = true) }
+        samplingJob = viewModelScope.launch {
+            while (isActive && _uiState.value.fsmState != TelemetryState.LOCKED_STOP_LOSS) {
+                captureAndAnalyzeFrame()
+                val periodMs = (1000f / _uiState.value.targetFps.coerceIn(0.5f, 5f)).toLong()
+                delay(periodMs)
+            }
+            _uiState.update { it.copy(isAutoSampling = false) }
+        }
+    }
+
+    private fun stopAutoSampling() {
+        samplingJob?.cancel()
+        samplingJob = null
+        _uiState.update { it.copy(isAutoSampling = false) }
+    }
+
+    fun runMonteCarloSimulation(stakeVes: Double = 20.0, roundsPerTrial: Int = 80, trials: Int = 120) {
+        val state = _uiState.value
+        val result = MonteCarloSimulator.runVarianceSimulation(
+            initialBankrollVes = state.simBankrollVes,
+            stakeVes = stakeVes,
+            boardSize = state.boardSize,
+            badPortals = state.badPortals,
+            step = state.targetStep,
+            roundsPerTrial = roundsPerTrial,
+            trials = trials,
+            bounds = state.riskBounds,
+            seed = System.currentTimeMillis(),
+        )
+        _uiState.update { it.copy(lastMonteCarlo = result) }
+    }
+
+    fun checkBackendHealth() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val status = repository.checkBackendHealth(_uiState.value.vaultConfig.backendBaseUrl)
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    backendHealth = status,
+                    fsmState = if (status.reachable) TelemetryState.IDLE else TelemetryState.DEGRADED_OFFLINE,
+                    vaultStatusMessage = status.message,
+                )
+            }
+        }
+    }
+
+    fun syncActiveSessionToBackend() {
+        val session = sessions.value.firstOrNull { it.id == _uiState.value.selectedSessionId }
+        if (session == null) {
+            _uiState.update { it.copy(vaultStatusMessage = "Crea o selecciona una sesión primero para sincronizar.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val res = repository.syncSessionToBackend(_uiState.value.vaultConfig.backendBaseUrl, session)
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    vaultStatusMessage = res.fold(onSuccess = { m -> m }, onFailure = { e -> e.message ?: "Error de sync" }),
+                )
+            }
+        }
+    }
+
     fun buildExportCsv(): String = repository.buildCsvExport(rounds.value)
 
     fun buildExportJson(): String {
         val session = sessions.value.firstOrNull { it.id == _uiState.value.selectedSessionId }
         return repository.buildJsonExport(session, rounds.value)
+    }
+
+    override fun onCleared() {
+        stopAutoSampling()
+        super.onCleared()
     }
 }

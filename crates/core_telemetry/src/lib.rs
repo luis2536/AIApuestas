@@ -138,8 +138,47 @@ pub struct SessionStats {
     pub risk_state: SystemState,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonteCarloRequest {
+    pub initial_bankroll: f64,
+    pub stake_ves: f64,
+    pub board_size: BoardSize,
+    pub bad_portals: u8,
+    pub step: u8,
+    pub rounds_per_trial: usize,
+    pub trials: usize,
+    pub stop_loss_ves: f64,
+    pub take_profit_ves: f64,
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonteCarloResult {
+    pub trials_run: usize,
+    pub rounds_per_trial: usize,
+    pub theoretical_ev_per_round: f64,
+    pub mean_final_bankroll: f64,
+    pub median_final_bankroll: f64,
+    pub p10_final_bankroll: f64,
+    pub p90_final_bankroll: f64,
+    pub stop_loss_hit_rate: f64,
+    pub take_profit_hit_rate: f64,
+    pub mean_max_drawdown_pct: f64,
+    pub sample_curve: Vec<f64>,
+    pub didactic_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcademyLesson {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub category: &'static str,
+    pub summary: &'static str,
+    pub formula: &'static str,
+}
+
 /// Computes exact implied survival probabilities and RTP-adjusted multipliers for a Teleport step.
-/// Note: Server-side RNG is independent per round; this describes mathematical odds only, NOT predictions.
+/// Note: Server-side RNG is independent per round; this describes mathematical odds only.
 pub fn compute_implied_odds(
     board_size: BoardSize,
     bad_portals: u8,
@@ -174,7 +213,7 @@ pub fn compute_implied_odds(
 }
 
 /// Bounded fractional Kelly criterion.
-/// Under server-side 99.00% RTP, expected value is negative; therefore bounded stake is strictly 0.0.
+/// Under server-side 99.00% RTP, expected value is negative; bounded stake is strictly 0.0.
 pub fn evaluate_bounded_kelly(
     bankroll_ves: f64,
     win_prob: f64,
@@ -197,7 +236,9 @@ pub fn evaluate_bounded_kelly(
         (
             0.0,
             0.0,
-            Some("EV <= 0 bajo RNG con RTP 99.00%. Exposición óptima matemática: 0.00%.".to_string()),
+            Some(
+                "EV <= 0 bajo RNG con RTP 99.00%. Exposición óptima matemática: 0.00%.".to_string(),
+            ),
         )
     } else {
         let frac = raw_kelly * bounds.kelly_fraction;
@@ -215,7 +256,7 @@ pub fn evaluate_bounded_kelly(
     })
 }
 
-/// Computes descriptive session statistics, calibration error, variance, drawdown, and risk latch state.
+/// Computes descriptive session statistics, calibration error, variance, drawdown, and risk state.
 pub fn compute_session_stats(
     initial_bankroll: f64,
     rounds: &[RoundRecord],
@@ -246,7 +287,11 @@ pub fn compute_session_stats(
         total_returned += (r.stake_ves + r.net_pnl_ves).max(0.0);
         net_pnl += r.net_pnl_ves;
         implied_sum += r.implied_probability;
-        returns.push(if r.stake_ves > 0.0 { r.net_pnl_ves / r.stake_ves } else { 0.0 });
+        returns.push(if r.stake_ves > 0.0 {
+            r.net_pnl_ves / r.stake_ves
+        } else {
+            0.0
+        });
 
         if let Some(err) = r.ocr_abs_error {
             ocr_errors.push(err);
@@ -279,9 +324,21 @@ pub fn compute_session_stats(
         }
     }
 
-    let observed_win_rate = if total_rounds > 0 { wins as f64 / total_rounds as f64 } else { 0.0 };
-    let mean_implied_prob = if total_rounds > 0 { implied_sum / total_rounds as f64 } else { 0.0 };
-    let observed_rtp = if total_staked > 0.0 { total_returned / total_staked } else { bounds.rtp_declared };
+    let observed_win_rate = if total_rounds > 0 {
+        wins as f64 / total_rounds as f64
+    } else {
+        0.0
+    };
+    let mean_implied_prob = if total_rounds > 0 {
+        implied_sum / total_rounds as f64
+    } else {
+        0.0
+    };
+    let observed_rtp = if total_staked > 0.0 {
+        total_returned / total_staked
+    } else {
+        bounds.rtp_declared
+    };
 
     let mean_ret = if !returns.is_empty() {
         returns.iter().sum::<f64>() / returns.len() as f64
@@ -289,7 +346,11 @@ pub fn compute_session_stats(
         0.0
     };
     let return_variance = if returns.len() > 1 {
-        returns.iter().map(|x| (x - mean_ret).powi(2)).sum::<f64>() / (returns.len() - 1) as f64
+        returns
+            .iter()
+            .map(|x| (x - mean_ret).powi(2))
+            .sum::<f64>()
+            / (returns.len() - 1) as f64
     } else {
         0.0
     };
@@ -328,6 +389,154 @@ pub fn compute_session_stats(
     }
 }
 
+/// Deterministic xorshift64* generator for reproducible didactic Monte Carlo variance studies.
+fn next_unit_f64(state: &mut u64) -> f64 {
+    let mut x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    let mixed = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+    (mixed as f64) / (u64::MAX as f64)
+}
+
+/// Educational Monte Carlo RNG variance simulation showing distribution of outcomes under 99% RTP.
+pub fn run_monte_carlo_variance_sim(
+    req: &MonteCarloRequest,
+) -> Result<MonteCarloResult, TelemetryError> {
+    if req.initial_bankroll <= 0.0 {
+        return Err(TelemetryError::InvalidBankroll(req.initial_bankroll));
+    }
+    if req.stake_ves <= 0.0 {
+        return Err(TelemetryError::InvalidStake(req.stake_ves));
+    }
+    let odds = compute_implied_odds(
+        req.board_size,
+        req.bad_portals,
+        req.step,
+        TELEPORT_DECLARED_RTP,
+    )?;
+    let trials = req.trials.clamp(10, 500);
+    let rounds = req.rounds_per_trial.clamp(10, 500);
+    let mut rng_state = req.seed.unwrap_or(0x9E37_79B9_7F4A_7C15).max(1);
+
+    let mut finals = Vec::with_capacity(trials);
+    let mut sl_hits = 0usize;
+    let mut tp_hits = 0usize;
+    let mut dd_sum = 0.0f64;
+    let mut sample_curve = Vec::with_capacity(rounds + 1);
+
+    for t in 0..trials {
+        let mut bank = req.initial_bankroll;
+        let mut peak = bank;
+        let mut max_dd = 0.0f64;
+        if t == 0 {
+            sample_curve.push(bank);
+        }
+        for _ in 0..rounds {
+            if bank < req.stake_ves {
+                break;
+            }
+            let pnl = if next_unit_f64(&mut rng_state) < odds.cumulative_survival_prob {
+                req.stake_ves * (odds.rtp_adjusted_multiplier - 1.0)
+            } else {
+                -req.stake_ves
+            };
+            bank = (bank + pnl).max(0.0);
+            if bank > peak {
+                peak = bank;
+            }
+            if peak > 0.0 {
+                max_dd = max_dd.max((peak - bank) / peak);
+            }
+            if t == 0 {
+                sample_curve.push(bank);
+            }
+            if req.stop_loss_ves > 0.0 && req.initial_bankroll - bank >= req.stop_loss_ves {
+                sl_hits += 1;
+                break;
+            }
+            if req.take_profit_ves > 0.0 && bank - req.initial_bankroll >= req.take_profit_ves {
+                tp_hits += 1;
+                break;
+            }
+        }
+        dd_sum += max_dd;
+        finals.push(bank);
+    }
+
+    finals.sort_by(|a, b| a.total_cmp(b));
+    let mean_final = finals.iter().sum::<f64>() / finals.len() as f64;
+    let median = finals[finals.len() / 2];
+    let p10 = finals[(finals.len() as f64 * 0.10) as usize];
+    let p90 = finals[((finals.len() as f64 * 0.90) as usize).min(finals.len() - 1)];
+
+    Ok(MonteCarloResult {
+        trials_run: trials,
+        rounds_per_trial: rounds,
+        theoretical_ev_per_round: odds.expected_value_per_unit * req.stake_ves,
+        mean_final_bankroll: mean_final,
+        median_final_bankroll: median,
+        p10_final_bankroll: p10,
+        p90_final_bankroll: p90,
+        stop_loss_hit_rate: sl_hits as f64 / trials as f64,
+        take_profit_hit_rate: tp_hits as f64 / trials as f64,
+        mean_max_drawdown_pct: dd_sum / trials as f64,
+        sample_curve,
+        didactic_note: "Simulación educativa con RNG independiente: incluso con rachas positivas \
+            en el percentil 90, la esperanza matemática media converge por debajo del bankroll \
+            inicial debido al margen de la casa."
+            .to_string(),
+    })
+}
+
+pub fn academy_modules() -> Vec<AcademyLesson> {
+    vec![
+        AcademyLesson {
+            id: "rng-independence",
+            title: "Independencia RNG y Falacia del Jugador",
+            category: "Probabilidad",
+            summary: "Cada ronda de Teleport se resuelve en servidor sin memoria de rachas previas.",
+            formula: "P(A_n | A_{n-1}) = P(A_n)",
+        },
+        AcademyLesson {
+            id: "rtp-house-edge",
+            title: "RTP 99.00% y Esperanza Negativa",
+            category: "Matemática",
+            summary: "El redondeo del multiplicador y el 1% de margen generan EV <= 0 a largo plazo.",
+            formula: "EV = p * m - 1 <= -0.01",
+        },
+        AcademyLesson {
+            id: "bounded-kelly",
+            title: "Kelly Fraccional Acotado",
+            category: "Riesgo",
+            summary: "Cuando EV <= 0, Kelly recomienda 0% de exposición; ante ventaja teórica se acota.",
+            formula: "f* = max(0, min(f_max, k * (bp - q)/b))",
+        },
+        AcademyLesson {
+            id: "dhash-vision",
+            title: "dHash64 y Deduplicación Perceptual",
+            category: "Visión",
+            summary: "Reduce carga comparando gradientes 9x8 mediante distancia de Hamming.",
+            formula: "delta = popcount(h_t XOR h_{t-1})",
+        },
+        AcademyLesson {
+            id: "secolai-sha256",
+            title: "Integridad SHA-256 en Contratos",
+            category: "Auditoría",
+            summary: "Detecta cualquier modificación en límites de riesgo o reglas visuales.",
+            formula: "H = SHA256(canonical_json(contract))",
+        },
+        AcademyLesson {
+            id: "hmac-ssrf",
+            title: "Webhooks HMAC-SHA256 y Anti-SSRF",
+            category: "Seguridad",
+            summary: "Firma payloads y bloquea destinos loopback o metadatos cloud.",
+            formula: "X-Signature = HMAC_SHA256(secret, body)",
+        },
+    ]
+}
+
 pub fn new_round_id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -340,7 +549,10 @@ mod tests {
     fn implied_odds_respects_99_rtp_house_edge() {
         let odds = compute_implied_odds(BoardSize::Small, 1, 1, TELEPORT_DECLARED_RTP).unwrap();
         assert!((odds.survival_prob_per_step - (5.0 / 6.0)).abs() < 1e-9);
-        assert!(odds.expected_value_per_unit < 0.0, "RTP 99% must yield negative EV");
+        assert!(
+            odds.expected_value_per_unit < 0.0,
+            "RTP 99% must yield negative EV"
+        );
     }
 
     #[test]
@@ -375,6 +587,27 @@ mod tests {
         let eval = evaluate_bounded_kelly(1000.0, 0.75, 2.5, &bounds).unwrap();
         assert!((eval.bounded_exposure_pct - 0.02).abs() < 1e-9);
         assert!((eval.recommended_stake_ves - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn monte_carlo_variance_sim_is_reproducible() {
+        let req = MonteCarloRequest {
+            initial_bankroll: 1000.0,
+            stake_ves: 20.0,
+            board_size: BoardSize::Small,
+            bad_portals: 1,
+            step: 1,
+            rounds_per_trial: 60,
+            trials: 50,
+            stop_loss_ves: 200.0,
+            take_profit_ves: 200.0,
+            seed: Some(42),
+        };
+        let r1 = run_monte_carlo_variance_sim(&req).unwrap();
+        let r2 = run_monte_carlo_variance_sim(&req).unwrap();
+        assert!((r1.mean_final_bankroll - r2.mean_final_bankroll).abs() < 1e-9);
+        assert!(r1.theoretical_ev_per_round < 0.0);
+        assert!(!r1.sample_curve.is_empty());
     }
 
     #[test]
