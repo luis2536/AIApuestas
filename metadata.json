@@ -1,0 +1,6 @@
+{
+  "name": "Teleport Telemetry",
+  "description": "Suite de telemetria visual, calibracion de ROIs, estadistica descriptiva RNG 99%, gestion de riesgo Kelly acotado, contratos Secolai Johnson SHA-256 y proxy AI Vault para Teleport.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

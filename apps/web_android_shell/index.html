@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Teleport Telemetry & Rust Analytics Suite</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="rng-banner" role="alert" aria-live="assertive">
+    <strong>ADVERTENCIA RNG Y RIESGO:</strong> Teleport opera con RNG del lado del servidor (RTP declarado 99.00%).
+    No existen predictores deterministas ni señales de acierto garantizado. Riesgo real de pérdida financiera.
+  </div>
+
+  <header class="topbar">
+    <div>
+      <h1>Teleport Telemetry</h1>
+      <span class="subtitle">Rust Analytics Shell · Local-First &amp; Capacitor Ready</span>
+    </div>
+    <span id="fsm-badge" class="fsm-badge state-idle">IDLE</span>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="live">Browser &amp; Live</button>
+    <button class="tab" data-tab="telemetry">Telemetría &amp; Historial</button>
+    <button class="tab" data-tab="risk">Motor de Riesgo</button>
+    <button class="tab" data-tab="contracts">Secolai Johnson</button>
+    <button class="tab" data-tab="vault">API Vault &amp; Conectores</button>
+  </nav>
+
+  <main class="container">
+    <section id="tab-live" class="panel active">
+      <div class="card">
+        <div class="row-between">
+          <h2>Captura Muestreada &amp; Overlay ROI Desacoplado</h2>
+          <span class="mono muted" id="queue-meter">Cola: 0/8 | Drop: 0</span>
+        </div>
+        <div class="stage">
+          <canvas id="preview-canvas" width="640" height="360"></canvas>
+          <canvas id="roi-overlay" width="640" height="360"></canvas>
+        </div>
+        <div class="controls">
+          <button id="btn-capture" class="btn-primary">Capturar / Analizar Frame</button>
+          <button id="btn-calibrate" class="btn-secondary">Calibrar ROIs</button>
+          <label class="control-inline">
+            FPS <input id="fps-range" type="range" min="0.5" max="5" step="0.5" value="1" />
+            <span id="fps-val" class="mono">1.0</span>
+          </label>
+          <label class="control-inline">
+            Umbral dHash <input id="dhash-range" type="range" min="0" max="24" value="6" />
+            <span id="dhash-val" class="mono">6</span>
+          </label>
+        </div>
+        <pre id="live-output" class="console"></pre>
+      </div>
+    </section>
+
+    <section id="tab-telemetry" class="panel">
+      <div class="card">
+        <h2>Sesiones &amp; Exportación Auditable</h2>
+        <div class="controls">
+          <input id="session-label" placeholder="Etiqueta de sesión" value="Auditoria-VES-01" />
+          <input id="session-bankroll" type="number" value="1000" min="1" />
+          <button id="btn-create-session" class="btn-primary">Crear Sesión</button>
+          <button id="btn-load-sessions" class="btn-secondary">Refrescar</button>
+          <button id="btn-export-csv" class="btn-secondary">Exportar CSV</button>
+        </div>
+        <pre id="sessions-output" class="console"></pre>
+      </div>
+    </section>
+
+    <section id="tab-risk" class="panel">
+      <div class="card">
+        <h2>Probabilidades Implícitas (RTP 99.00%) &amp; Kelly Acotado</h2>
+        <div class="controls">
+          <select id="risk-board">
+            <option value="small">Tablero Pequeño (6 portales)</option>
+            <option value="large">Tablero Grande (10 portales)</option>
+          </select>
+          <label class="control-inline">Malos (1-5)
+            <input id="risk-bad" type="number" min="1" max="5" value="1" />
+          </label>
+          <label class="control-inline">Paso
+            <input id="risk-step" type="number" min="1" max="10" value="1" />
+          </label>
+          <label class="control-inline">Bankroll VES
+            <input id="risk-bankroll" type="number" value="1000" min="1" />
+          </label>
+          <button id="btn-calc-odds" class="btn-primary">Evaluar Riesgo</button>
+        </div>
+        <pre id="risk-output" class="console"></pre>
+      </div>
+    </section>
+
+    <section id="tab-contracts" class="panel">
+      <div class="card">
+        <h2>Módulo secolai_johnson_contracts (SHA-256)</h2>
+        <div class="controls">
+          <input id="contract-version" value="1.0.0" placeholder="Versión semver" />
+          <input id="contract-rule-desc" value="Auditoría OCR con error <= 5%" placeholder="Regla visual" />
+          <button id="btn-create-contract" class="btn-primary">Firmar Contrato</button>
+          <button id="btn-list-contracts" class="btn-secondary">Listar Contratos</button>
+        </div>
+        <pre id="contracts-output" class="console"></pre>
+      </div>
+    </section>
+
+    <section id="tab-vault" class="panel">
+      <div class="card">
+        <h2>API &amp; AI Vault (Proxy Seguro en Backend Rust)</h2>
+        <p class="muted">Las claves ingresadas nunca se guardan en disco, localStorage ni en el APK.</p>
+        <div class="grid-2">
+          <label>Backend Rust URL
+            <input id="vault-base-url" type="url" value="http://127.0.0.1:8080" />
+          </label>
+          <label>Modelo Gemini (configurable)
+            <input id="vault-model" type="text" value="gemini-2.5-flash" />
+          </label>
+          <label>GEMINI_API_KEY (enmascarada, solo sesión)
+            <input id="vault-gemini-key" type="password" autocomplete="off" placeholder="Proxy backend / vacío para fallback" />
+          </label>
+          <label>Webhook URL (HMAC-SHA256)
+            <input id="vault-webhook-url" type="url" placeholder="https://example.com/telemetry" />
+          </label>
+        </div>
+        <div class="controls">
+          <button id="btn-test-gemini" class="btn-primary">Probar conexión Gemini</button>
+          <button id="btn-health" class="btn-secondary">Health / Metrics</button>
+        </div>
+        <pre id="vault-output" class="console"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./app.ts"></script>
+</body>
+</html>

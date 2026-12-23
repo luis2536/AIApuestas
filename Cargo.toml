@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core_telemetry",
+    "crates/vision_roi",
+    "crates/secolai_johnson",
+    "crates/connectors",
+    "crates/storage_sqlite",
+    "crates/api_server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Teleport Telemetry Architecture Team"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["macros"] }
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+hmac = "0.12"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono", "uuid", "macros"] }
+thiserror = "2.0"
+tokio = { version = "1.42", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2.5"
+uuid = { version = "1.11", features = ["serde", "v4"] }
+
+core_telemetry = { path = "crates/core_telemetry" }
+vision_roi = { path = "crates/vision_roi" }
+secolai_johnson = { path = "crates/secolai_johnson" }
+connectors = { path = "crates/connectors" }
+storage_sqlite = { path = "crates/storage_sqlite" }
