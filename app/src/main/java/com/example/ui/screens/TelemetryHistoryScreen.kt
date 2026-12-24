@@ -46,6 +46,7 @@ import com.example.data.local.RoundEntity
 import com.example.data.local.SessionEntity
 import com.example.domain.RoundOutcome
 import com.example.domain.SessionStats
+import com.example.domain.TelemetryState
 import com.example.ui.TelemetryUiState
 import com.example.ui.components.MetricTile
 import com.example.ui.components.PrimaryLimeButton
@@ -77,11 +78,10 @@ fun TelemetryHistoryScreen(
     buildJson: () -> String,
 ) {
     val context = LocalContext.current
-    var newLabel by remember { mutableStateOf("Sesión-VES-01") }
+    var newLabel by remember { mutableStateOf("Mi Sesión 2") }
     var newBankroll by remember { mutableStateOf("1000") }
-    var roundStake by remember { mutableStateOf("20") }
+    var roundStake by remember { mutableStateOf("5") }
     var roundSteps by remember { mutableStateOf("1") }
-    var roundOcrError by remember { mutableStateOf("0.015") }
     var selectedOutcome by remember { mutableStateOf(RoundOutcome.WIN) }
 
     fun shareText(title: String, body: String, mime: String) {
@@ -102,15 +102,179 @@ fun TelemetryHistoryScreen(
         item {
             Spacer(modifier = Modifier.height(6.dp))
             TelemetryHeroHeader(
-                title = "Telemetría & Historial",
-                subtitle = "Estadística descriptiva auto-auditable (no predictiva)",
+                title = "Mi Historial",
+                subtitle = "Resumen claro de cómo va tu sesión (solo datos reales guardados)",
                 state = uiState.fsmState,
             )
         }
 
+        // Plain-Spanish Stats Grid
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile(
+                        label = "Rondas",
+                        value = stats.totalRounds.toString(),
+                        accent = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Resultado",
+                        value = String.format("%+.2f", stats.netPnlVes),
+                        accent = if (stats.netPnlVes >= 0) PrimaryLime else DangerMagenta,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Retorno",
+                        value = String.format("%.1f%%", stats.observedRtp * 100),
+                        accent = SafeCyan,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile(
+                        label = "Caída máx.",
+                        value = String.format("%.1f%%", stats.maxDrawdownPct * 100),
+                        accent = DangerMagenta,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Ganadas",
+                        value = stats.wins.toString(),
+                        accent = PrimaryLime,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Perdidas",
+                        value = stats.losses.toString(),
+                        accent = WarningAmber,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        // Quick Round Logger right near the top for easy everyday use
         item {
             TelemetryCard {
-                Text("Sesiones VES", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text("Anotar una ronda", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text(
+                    text = "Anota cuánto apostaste y si ganaste o perdiste para llevar tu cuenta exacta.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = roundStake,
+                        onValueChange = { roundStake = it },
+                        label = { Text("Apuesta (VES)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = roundSteps,
+                        onValueChange = { roundSteps = it },
+                        label = { Text("Filas subidas") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(0.9f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RoundOutcome.entries.forEach { out ->
+                        FilterChip(
+                            selected = selectedOutcome == out,
+                            onClick = { selectedOutcome = out },
+                            label = { Text(out.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SecondaryPurpleFill,
+                                selectedLabelColor = TextPrimary,
+                            ),
+                        )
+                    }
+                }
+                PrimaryLimeButton(
+                    text = "Guardar ronda",
+                    testTag = "btn_log_round",
+                    enabled = uiState.fsmState != TelemetryState.LOCKED_STOP_LOSS,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        onLogRound(
+                            roundStake.toDoubleOrNull() ?: 5.0,
+                            (roundSteps.toIntOrNull() ?: 1).coerceAtLeast(1),
+                            selectedOutcome,
+                            null,
+                            "registro_manual",
+                        )
+                    },
+                )
+                uiState.historyStatusMessage?.let { msg ->
+                    Text(text = msg, style = MaterialTheme.typography.bodySmall, color = SafeCyan)
+                }
+            }
+        }
+
+        // Balance curve
+        item {
+            TelemetryCard {
+                Text("Cómo cambió tu saldo (VES)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                if (rounds.isEmpty()) {
+                    Text(
+                        text = "Cuando anotes tus primeras rondas, aquí verás tu gráfica de subidas y bajadas y tus rachas.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                } else {
+                    val initial = sessions.firstOrNull { it.id == uiState.selectedSessionId }?.initialBankroll ?: uiState.simBankrollVes
+                    val points = listOf(initial) + rounds.sortedBy { it.roundIndex }.map { it.bankrollAfterVes }
+                    val minVal = (points.minOrNull() ?: 0.0) * 0.98
+                    val maxVal = ((points.maxOrNull() ?: 1.0) * 1.02).coerceAtLeast(minVal + 1.0)
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                    ) {
+                        val path = Path()
+                        points.forEachIndexed { idx, v ->
+                            val x = if (points.size == 1) 0f else (idx.toFloat() / (points.size - 1)) * size.width
+                            val normY = ((v - minVal) / (maxVal - minVal)).toFloat()
+                            val y = size.height - (normY * (size.height - 16f)) - 8f
+                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(path, color = SafeCyan, style = Stroke(width = 4f))
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Aciertos reales: ${String.format("%.1f%%", stats.observedWinRate * 100)} · Esperado teórico: ${String.format("%.1f%%", stats.meanImpliedProb * 100)} · Mejor racha: ${stats.maxWinStreak} · Peor racha: ${stats.maxLossStreak}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(30.dp),
+                    ) {
+                        val barW = size.width * 0.45f
+                        drawRect(
+                            color = PrimaryLime.copy(alpha = 0.85f),
+                            topLeft = Offset(0f, 4f),
+                            size = Size(barW * stats.observedWinRate.toFloat().coerceIn(0f, 1f), 9f),
+                        )
+                        drawRect(
+                            color = SecondaryPurpleBorder,
+                            topLeft = Offset(0f, 18f),
+                            size = Size(barW * stats.meanImpliedProb.toFloat().coerceIn(0f, 1f), 9f),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sessions & Export
+        item {
+            TelemetryCard {
+                Text("Mis sesiones y respaldo", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -118,7 +282,7 @@ fun TelemetryHistoryScreen(
                     OutlinedTextField(
                         value = newLabel,
                         onValueChange = { newLabel = it },
-                        label = { Text("Etiqueta") },
+                        label = { Text("Nombre") },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1.2f)
@@ -127,7 +291,7 @@ fun TelemetryHistoryScreen(
                     OutlinedTextField(
                         value = newBankroll,
                         onValueChange = { newBankroll = it },
-                        label = { Text("Bankroll") },
+                        label = { Text("Saldo inicial") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier
@@ -137,7 +301,7 @@ fun TelemetryHistoryScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     PrimaryLimeButton(
-                        text = "Crear sesión",
+                        text = "Nueva sesión",
                         icon = Icons.Filled.Add,
                         testTag = "btn_create_session",
                         modifier = Modifier.weight(1f),
@@ -149,12 +313,12 @@ fun TelemetryHistoryScreen(
                         text = "CSV",
                         icon = Icons.Filled.Download,
                         testTag = "btn_export_csv",
-                        onClick = { shareText("Teleport Rounds CSV", buildCsv(), "text/csv") },
+                        onClick = { shareText("Historial Teleport CSV", buildCsv(), "text/csv") },
                     )
                     SecondaryVioletButton(
                         text = "JSON",
                         testTag = "btn_export_json",
-                        onClick = { shareText("Teleport Audit JSON", buildJson(), "application/json") },
+                        onClick = { shareText("Respaldo Teleport JSON", buildJson(), "application/json") },
                     )
                 }
                 if (sessions.isNotEmpty()) {
@@ -184,172 +348,16 @@ fun TelemetryHistoryScreen(
                         }
                     }
                 }
-                uiState.historyStatusMessage?.let { msg ->
-                    Text(text = msg, style = MaterialTheme.typography.bodySmall, color = SafeCyan)
-                }
-            }
-        }
-
-        // Descriptive Stats Grid
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile(
-                        label = "Rondas",
-                        value = stats.totalRounds.toString(),
-                        accent = TextPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "PnL Neto",
-                        value = String.format("%+.2f", stats.netPnlVes),
-                        accent = if (stats.netPnlVes >= 0) PrimaryLime else DangerMagenta,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "RTP Obs.",
-                        value = String.format("%.1f%%", stats.observedRtp * 100),
-                        accent = SafeCyan,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile(
-                        label = "Drawdown Máx",
-                        value = String.format("%.1f%%", stats.maxDrawdownPct * 100),
-                        accent = DangerMagenta,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "σ Varianza",
-                        value = String.format("%.2f", stats.returnStdDev),
-                        accent = WarningAmber,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "Error OCR",
-                        value = stats.meanOcrAbsError?.let { String.format("%.3f", it) } ?: "—",
-                        accent = PrimaryLime,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-
-        // Bankroll curve + observed vs implied calibration bars
-        item {
-            TelemetryCard {
-                Text("Curva Bankroll (VES) & Calibración", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                if (rounds.isEmpty()) {
-                    Text(
-                        text = "Registra rondas observadas para graficar varianza, rachas (W:${stats.maxWinStreak}/L:${stats.maxLossStreak}) y calibración frente a la probabilidad implícita.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
-                    )
-                } else {
-                    val initial = sessions.firstOrNull { it.id == uiState.selectedSessionId }?.initialBankroll ?: uiState.simBankrollVes
-                    val points = listOf(initial) + rounds.sortedBy { it.roundIndex }.map { it.bankrollAfterVes }
-                    val minVal = (points.minOrNull() ?: 0.0) * 0.98
-                    val maxVal = ((points.maxOrNull() ?: 1.0) * 1.02).coerceAtLeast(minVal + 1.0)
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp),
-                    ) {
-                        val path = Path()
-                        points.forEachIndexed { idx, v ->
-                            val x = if (points.size == 1) 0f else (idx.toFloat() / (points.size - 1)) * size.width
-                            val normY = ((v - minVal) / (maxVal - minVal)).toFloat()
-                            val y = size.height - (normY * (size.height - 16f)) - 8f
-                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(path, color = SafeCyan, style = Stroke(width = 4f))
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Obs: ${String.format("%.1f%%", stats.observedWinRate * 100)} vs Implícita: ${String.format("%.1f%%", stats.meanImpliedProb * 100)} · Δ=${String.format("%+.1f%%", stats.calibrationDelta * 100)} · Rachas W${stats.maxWinStreak}/L${stats.maxLossStreak}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
-                    )
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp),
-                    ) {
-                        val barW = size.width * 0.45f
-                        drawRect(
-                            color = PrimaryLime.copy(alpha = 0.85f),
-                            topLeft = Offset(0f, 4f),
-                            size = Size(barW * stats.observedWinRate.toFloat().coerceIn(0f, 1f), 11f),
-                        )
-                        drawRect(
-                            color = SecondaryPurpleBorder,
-                            topLeft = Offset(0f, 20f),
-                            size = Size(barW * stats.meanImpliedProb.toFloat().coerceIn(0f, 1f), 11f),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Manual Round Auditor Logger
-        item {
-            TelemetryCard {
-                Text("Registrar ronda observada (ground truth)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = roundStake,
-                        onValueChange = { roundStake = it },
-                        label = { Text("Stake VES") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = roundSteps,
-                        onValueChange = { roundSteps = it },
-                        label = { Text("Pasos") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(0.7f),
-                    )
-                    OutlinedTextField(
-                        value = roundOcrError,
-                        onValueChange = { roundOcrError = it },
-                        label = { Text("Err OCR") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(0.8f),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RoundOutcome.entries.forEach { out ->
-                        FilterChip(
-                            selected = selectedOutcome == out,
-                            onClick = { selectedOutcome = out },
-                            label = { Text(out.label) },
-                        )
-                    }
-                }
-                PrimaryLimeButton(
-                    text = "Guardar ronda en SQLite",
-                    testTag = "btn_log_round",
-                    enabled = uiState.fsmState != com.example.domain.TelemetryState.LOCKED_STOP_LOSS,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        onLogRound(
-                            roundStake.toDoubleOrNull() ?: 20.0,
-                            (roundSteps.toIntOrNull() ?: 1).coerceAtLeast(1),
-                            selectedOutcome,
-                            roundOcrError.toDoubleOrNull(),
-                            "manual_audit",
-                        )
-                    },
-                )
             }
         }
 
         items(rounds.reversed().take(15), key = { it.id }) { r ->
+            val outcomeLabel = when (r.outcome) {
+                "WIN" -> "Gané"
+                "CASHOUT" -> "Cobré"
+                else -> "Perdí"
+            }
+            val boardLabel = if (r.boardSize == "large") "Grande" else "Pequeño"
             Surface(
                 color = SurfaceElevated,
                 shape = RoundedCornerShape(12.dp),
@@ -363,12 +371,12 @@ fun TelemetryHistoryScreen(
                 ) {
                     Column {
                         Text(
-                            text = "#${r.roundIndex} · ${r.boardSize.uppercase()} · ${r.badPortals} malos · ${r.outcome}",
+                            text = "Ronda #${r.roundIndex} · $boardLabel · ${r.badPortals} malos · $outcomeLabel",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = if (r.netPnlVes >= 0) PrimaryLime else DangerMagenta,
                         )
                         Text(
-                            text = "P(impl)=${String.format("%.1f%%", r.impliedProbability * 100)} · Mult=${String.format("%.2fx", r.observedMultiplier)}",
+                            text = "Probabilidad: ${String.format("%.1f%%", r.impliedProbability * 100)} · Premio: ${String.format("%.2fx", r.observedMultiplier)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextMuted,
                         )

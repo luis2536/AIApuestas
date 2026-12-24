@@ -78,7 +78,6 @@ class MainActivity : ComponentActivity() {
 private fun TeleportTelemetryApp(viewModel: TelemetryViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
-    val rois by viewModel.rois.collectAsStateWithLifecycle()
     val rounds by viewModel.rounds.collectAsStateWithLifecycle()
     val detections by viewModel.detections.collectAsStateWithLifecycle()
     val contracts by viewModel.contracts.collectAsStateWithLifecycle()
@@ -182,15 +181,11 @@ private fun TeleportTelemetryApp(viewModel: TelemetryViewModel = viewModel()) {
                         when (currentTab) {
                             AppTab.LIVE -> BrowserLiveScreen(
                                 uiState = uiState,
-                                rois = rois,
                                 detections = detections,
-                                onBitmapSelected = viewModel::onBitmapLoaded,
-                                onCaptureAnalyze = viewModel::captureAndAnalyzeFrame,
-                                onToggleAutoSample = viewModel::toggleAutoSampling,
-                                onToggleCalibrate = viewModel::toggleCalibrationMode,
-                                onSelectRoi = viewModel::selectRoi,
-                                onNudgeRoi = viewModel::nudgeSelectedRoi,
-                                onSamplingChanged = viewModel::updateSamplingConfig,
+                                onUrlSubmitted = viewModel::updateBrowserUrl,
+                                onCaptureBitmap = viewModel::analyzeCapturedBitmap,
+                                onToggleOverlay = viewModel::toggleOverlayOnPreview,
+                                onResetHeatmap = viewModel::resetHeatmap,
                             )
 
                             AppTab.TELEMETRY -> TelemetryHistoryScreen(

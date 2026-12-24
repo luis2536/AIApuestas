@@ -45,7 +45,6 @@ import com.example.ui.theme.SurfaceBorder
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.WarningAmber
 
 @Composable
 fun SecolaiContractsScreen(
@@ -54,10 +53,9 @@ fun SecolaiContractsScreen(
     onCreateContract: (String, String, Double, Int) -> Unit,
     onValidateContract: (SecolaiContractEntity, Boolean) -> Unit,
 ) {
-    var version by remember { mutableStateOf("1.0.0") }
-    var ruleDesc by remember { mutableStateOf("Auditoría OCR: error absoluto medio <= 5% frente a ground truth") }
-    var maxOcr by remember { mutableStateOf("0.05") }
-    var showSchema by remember { mutableStateOf(false) }
+    var version by remember { mutableStateOf("1.0") }
+    var ruleDesc by remember { mutableStateOf("No apostar más de 20 VES por ronda y parar si pierdo 200 VES") }
+    var showTechDetails by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -68,56 +66,43 @@ fun SecolaiContractsScreen(
         item {
             Spacer(modifier = Modifier.height(6.dp))
             TelemetryHeroHeader(
-                title = "Secolai Johnson",
-                subtitle = "Namespace secolai_johnson_contracts · Checksum SHA-256",
+                title = "Mis Reglas",
+                subtitle = "Guarda tus acuerdos personales con sello contra cambios",
                 state = uiState.fsmState,
             )
         }
 
         item {
             TelemetryCard {
-                Text("Firmar nuevo contrato", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = version,
-                        onValueChange = { version = it },
-                        label = { Text("Versión") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(0.5f)
-                            .testTag("contract_version_input"),
-                    )
-                    OutlinedTextField(
-                        value = maxOcr,
-                        onValueChange = { maxOcr = it },
-                        label = { Text("Err OCR máx") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.5f),
-                    )
-                }
+                Text("Crear un acuerdo personal", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text(
+                    text = "Escribe una regla clara para tu sesión (por ejemplo cuánto parar o cuánto apostar). La app le pone un sello digital para avisarte si alguien la modifica.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
                 OutlinedTextField(
                     value = ruleDesc,
                     onValueChange = { ruleDesc = it },
-                    label = { Text("Descripción de regla visual (sin predictores)") },
+                    label = { Text("Mi regla personal") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("contract_rule_input"),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     PrimaryLimeButton(
-                        text = "Firmar SHA-256",
+                        text = "Guardar regla",
                         icon = Icons.Filled.Verified,
                         testTag = "btn_sign_contract",
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            onCreateContract(version, ruleDesc, maxOcr.toDoubleOrNull() ?: 0.05, uiState.dhashThreshold)
+                            onCreateContract(version, ruleDesc, 0.05, uiState.dhashThreshold)
                         },
                     )
                     SecondaryVioletButton(
-                        text = if (showSchema) "Ocultar Schema" else "JSON Schema",
+                        text = if (showTechDetails) "Ocultar técnico" else "Ver técnico",
                         icon = Icons.Filled.Security,
                         testTag = "btn_toggle_schema",
-                        onClick = { showSchema = !showSchema },
+                        onClick = { showTechDetails = !showTechDetails },
                     )
                 }
                 uiState.contractStatusMessage?.let { msg ->
@@ -130,7 +115,7 @@ fun SecolaiContractsScreen(
             }
         }
 
-        if (showSchema) {
+        if (showTechDetails) {
             item {
                 Surface(
                     color = BgObsidian,
@@ -152,15 +137,17 @@ fun SecolaiContractsScreen(
             item {
                 TelemetryCard(borderColor = if (report.isValid) PrimaryLime else DangerMagenta) {
                     Text(
-                        text = "Resultado validación: ${if (report.isValid) "ÍNTEGRO" else "INVÁLIDO"}",
+                        text = if (report.isValid) "Regla intacta (sin cambios)" else "¡Atención! Esta regla fue modificada",
                         style = MaterialTheme.typography.titleSmall,
                         color = if (report.isValid) PrimaryLime else DangerMagenta,
                     )
-                    Text(
-                        text = "ID: ${report.contractId}\nSHA-256: ${report.computedChecksum.take(28)}…",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = TextMuted,
-                    )
+                    if (showTechDetails) {
+                        Text(
+                            text = "ID: ${report.contractId}\nSHA-256: ${report.computedChecksum.take(28)}…",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = TextMuted,
+                        )
+                    }
                     report.errors.forEach { err ->
                         Text(text = "• $err", style = MaterialTheme.typography.bodySmall, color = DangerMagenta)
                     }
@@ -172,7 +159,7 @@ fun SecolaiContractsScreen(
             item {
                 TelemetryCard {
                     Text(
-                        text = "No hay contratos guardados aún. Firma el primer contrato de auditoría visual arriba.",
+                        text = "Todavía no has guardado ninguna regla personal. Escribe la primera arriba.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                     )
@@ -196,30 +183,32 @@ fun SecolaiContractsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "${contract.contractId} · v${contract.version}",
+                                text = "Regla guardada · v${contract.version}",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = TextPrimary,
                             )
                             Text(
-                                text = if (contract.isValid) "VALID" else "INVALID",
+                                text = if (contract.isValid) "Válida" else "Revisar",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (contract.isValid) PrimaryLime else DangerMagenta,
                             )
                         }
-                        Text(
-                            text = "SHA-256: ${contract.sha256Checksum.take(36)}…",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = SafeCyan,
-                        )
+                        if (showTechDetails) {
+                            Text(
+                                text = "Sello SHA-256: ${contract.sha256Checksum.take(32)}…",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = SafeCyan,
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SecondaryVioletButton(
-                                text = "Verificar",
+                                text = "Revisar",
                                 testTag = "btn_verify_${contract.contractId}",
                                 modifier = Modifier.weight(1f),
                                 onClick = { onValidateContract(contract, false) },
                             )
                             SecondaryVioletButton(
-                                text = "Test tamper",
+                                text = "Simular cambio",
                                 testTag = "btn_tamper_${contract.contractId}",
                                 onClick = { onValidateContract(contract, true) },
                             )

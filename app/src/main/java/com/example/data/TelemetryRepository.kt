@@ -1,5 +1,7 @@
 package com.example.data
 
+import android.graphics.Bitmap
+import android.util.Base64
 import com.example.data.local.ConnectorDeliveryEntity
 import com.example.data.local.FrameDetectionEntity
 import com.example.data.local.RoiCalibrationEntity
@@ -10,9 +12,11 @@ import com.example.data.local.TeleportDatabase
 import com.example.domain.BackendHealthStatus
 import com.example.domain.ConnectorSecurity
 import com.example.domain.GeminiProbeResult
+import com.example.domain.GeminiVisionReport
 import com.example.domain.RiskBounds
 import com.example.domain.SecolaiJohnsonEngine
 import com.example.domain.VaultSessionConfig
+import com.example.domain.VisualPortalScan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -22,6 +26,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,8 +36,8 @@ import java.util.concurrent.TimeUnit
 
 class TeleportRepository(private val db: TeleportDatabase) {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private var consecutiveAiFailures = 0
@@ -225,6 +230,343 @@ class TeleportRepository(private val db: TeleportDatabase) {
                 Result.failure(RuntimeException("Backend Rust inaccesible (${e.javaClass.simpleName})."))
             }
         }
+
+    private fun encodeBitmapToJpegBase64(bitmap: Bitmap): String {
+        val maxWidth = 720
+        val scaled = if (bitmap.width > maxWidth && bitmap.height > 0) {
+            val newH = ((bitmap.height.toLong() * maxWidth) / bitmap.width).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(bitmap, maxWidth, newH, true)
+        } else {
+            bitmap
+        }
+        val stream = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 65, stream)
+        if (scaled !== bitmap) scaled.recycle()
+        return Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun buildLocalVisionFallback(
+        localScan: VisualPortalScan,
+        historicalStatsSummary: String,
+        reason: String,
+        latencyMs: Long,
+    ): GeminiVisionReport {
+        val patterns = buildList {
+            add("Portales rojos visibles ahora: ${localScan.badPortalsDetected} | azules seguros: ${localScan.safePortalsDetected}.")
+            add("Tablero estimado: ${localScan.dominantBoardHint}.")
+            if (historicalStatsSummary.isNotBlank()) add(historicalStatsSummary)
+        }
+        return GeminiVisionReport(
+            usedGemini = false,
+            modelUsed = "Escáner local sin IA",
+            detectedBalanceVes = null,
+            detectedBetVes = null,
+            detectedBadPortals = null,
+            detectedBoard = localScan.dominantBoardHint,
+            clearSummary = "${localScan.simpleSummary} ($reason)",
+            observedPatterns = patterns,
+            carefulAdvice = "Usa esta captura para llevar control de lo que ya pasó en tu sesión y respetar tu límite de pérdida.",
+            rngReminder = "Cada ronda nueva se sortea al azar en el servidor (retorno 99%). Nadie puede predecir el próximo portal seguro.",
+            latencyMs = latencyMs,
+        )
+    }
+
+    suspend fun testGeminiDirect(config: VaultSessionConfig, sessionId: String?): GeminiProbeResult =
+        withContext(Dispatchers.IO) {
+            val start = System.currentTimeMillis()
+            val apiKey = config.geminiKeyMaskedInput.trim()
+            if (apiKey.isEmpty()) {
+                return@withContext GeminiProbeResult(
+                    connected = false,
+                    fallbackUsed = true,
+                    modelUsed = "Escáner local",
+                    confidence = 0.6,
+                    detectedState = "Sin clave",
+                    warnings = listOf("Pega tu clave de Gemini en esta pantalla para activar el análisis con IA."),
+                    latencyMs = 0L,
+                )
+            }
+            val model = config.geminiModel.ifBlank { "gemini-2.5-flash" }.trim()
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            val payload = JSONObject().put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", "Responde únicamente: OK")),
+                    ),
+                ),
+            ).put(
+                "generationConfig",
+                JSONObject().put("maxOutputTokens", 12),
+            ).toString()
+
+            return@withContext try {
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .addHeader("x-goog-api-key", apiKey)
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val latency = System.currentTimeMillis() - start
+                    if (resp.isSuccessful) {
+                        logDelivery(
+                            sessionId,
+                            "gemini_direct",
+                            ConnectorSecurity.maskSecret(apiKey),
+                            "connection_test",
+                            null,
+                            resp.code,
+                            true,
+                            false,
+                            latency,
+                            null,
+                        )
+                        GeminiProbeResult(
+                            connected = true,
+                            fallbackUsed = false,
+                            modelUsed = model,
+                            confidence = 0.92,
+                            detectedState = "Conectado con Gemini",
+                            warnings = emptyList(),
+                            latencyMs = latency,
+                        )
+                    } else {
+                        logDelivery(
+                            sessionId,
+                            "gemini_direct",
+                            ConnectorSecurity.maskSecret(apiKey),
+                            "connection_test",
+                            null,
+                            resp.code,
+                            false,
+                            true,
+                            latency,
+                            "HTTP ${resp.code}",
+                        )
+                        GeminiProbeResult(
+                            connected = false,
+                            fallbackUsed = true,
+                            modelUsed = "Escáner local",
+                            confidence = 0.55,
+                            detectedState = "Error HTTP ${resp.code}",
+                            warnings = listOf("Gemini rechazó la conexión (HTTP ${resp.code}). Revisa tu clave o el modelo elegido."),
+                            latencyMs = latency,
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                val latency = System.currentTimeMillis() - start
+                logDelivery(
+                    sessionId,
+                    "gemini_direct",
+                    ConnectorSecurity.maskSecret(apiKey),
+                    "connection_test",
+                    null,
+                    null,
+                    false,
+                    true,
+                    latency,
+                    e.javaClass.simpleName,
+                )
+                GeminiProbeResult(
+                    connected = false,
+                    fallbackUsed = true,
+                    modelUsed = "Escáner local",
+                    confidence = 0.55,
+                    detectedState = "Sin internet",
+                    warnings = listOf("No se pudo conectar a Gemini (${e.javaClass.simpleName}). Sigue funcionando el escáner local."),
+                    latencyMs = latency,
+                )
+            }
+        }
+
+    suspend fun analyzeBitmapWithGemini(
+        bitmap: Bitmap,
+        config: VaultSessionConfig,
+        localScan: VisualPortalScan,
+        historicalStatsSummary: String,
+        sessionId: String?,
+    ): GeminiVisionReport = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val apiKey = config.geminiKeyMaskedInput.trim()
+
+        if (apiKey.isEmpty() || !config.useDirectGeminiWhenKeyPresent) {
+            return@withContext buildLocalVisionFallback(
+                localScan = localScan,
+                historicalStatsSummary = historicalStatsSummary,
+                reason = if (apiKey.isEmpty()) "agrega tu clave en la pestaña IA para un resumen detallado" else "modo directo apagado",
+                latencyMs = System.currentTimeMillis() - start,
+            )
+        }
+
+        val model = config.geminiModel.ifBlank { "gemini-2.5-flash" }.trim()
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+        val base64Jpeg = try {
+            encodeBitmapToJpegBase64(bitmap)
+        } catch (e: Exception) {
+            return@withContext buildLocalVisionFallback(
+                localScan,
+                historicalStatsSummary,
+                "no se pudo comprimir la imagen",
+                System.currentTimeMillis() - start,
+            )
+        }
+
+        val prompt = """
+            Eres un asistente didáctico y claro en español que analiza una captura de pantalla del juego Teleport.
+            Contexto local detectado:
+            - Portales rojos (malos) visibles: ${localScan.badPortalsDetected}
+            - Portales azules (seguros) visibles: ${localScan.safePortalsDetected}
+            - Historial de la sesión actual: $historicalStatsSummary
+
+            Regla obligatoria de honestidad matemática:
+            Teleport funciona con sorteo aleatorio (RNG) del lado del servidor y retorno 99%.
+            PROHIBIDO predecir qué portal exacto va a salir seguro en la próxima ronda o prometer ganancias.
+            En su lugar, extrae los datos visibles en la captura y explica de forma sencilla el estado de la ronda y el comportamiento observado en el historial.
+
+            Responde ÚNICAMENTE con un objeto JSON válido con estas claves exactas:
+            {
+              "saldo_ves": null o numero,
+              "apuesta_ves": null o numero,
+              "portales_malos": null o entero (1 a 5),
+              "tablero": "Pequeño" o "Grande (20→8)" o "No visible",
+              "resumen_claro": "2 oraciones simples describiendo lo que se ve en la captura",
+              "patrones_observados": ["frase corta 1", "frase corta 2"],
+              "consejo_cuidado": "1 consejo práctico para cuidar el saldo y límites",
+              "advertencia_rng": "recordatorio breve de que la próxima ronda es al azar"
+            }
+        """.trimIndent()
+
+        val bodyJson = JSONObject().put(
+            "contents",
+            JSONArray().put(
+                JSONObject().put(
+                    "parts",
+                    JSONArray()
+                        .put(JSONObject().put("text", prompt))
+                        .put(
+                            JSONObject().put(
+                                "inline_data",
+                                JSONObject()
+                                    .put("mime_type", "image/jpeg")
+                                    .put("data", base64Jpeg),
+                            ),
+                        ),
+                ),
+            ),
+        ).put(
+            "generationConfig",
+            JSONObject()
+                .put("temperature", 0.2)
+                .put("response_mime_type", "application/json"),
+        ).toString()
+
+        return@withContext try {
+            val req = Request.Builder()
+                .url(endpoint)
+                .addHeader("x-goog-api-key", apiKey)
+                .post(bodyJson.toRequestBody("application/json".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val latency = System.currentTimeMillis() - start
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    logDelivery(
+                        sessionId,
+                        "gemini_vision",
+                        ConnectorSecurity.maskSecret(apiKey),
+                        "screenshot_analysis",
+                        null,
+                        resp.code,
+                        false,
+                        true,
+                        latency,
+                        "HTTP ${resp.code}",
+                    )
+                    return@withContext buildLocalVisionFallback(
+                        localScan,
+                        historicalStatsSummary,
+                        "Gemini respondió HTTP ${resp.code}",
+                        latency,
+                    )
+                }
+
+                val outer = JSONObject(raw)
+                val text = outer.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text", "{}")
+                    .orEmpty()
+                    .trim()
+                    .removePrefix("```json")
+                    .removePrefix("```")
+                    .removeSuffix("```")
+                    .trim()
+
+                val parsed = JSONObject(text.ifBlank { "{}" })
+                val patterns = buildList {
+                    val arr = parsed.optJSONArray("patrones_observados")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optString(i).trim()
+                            if (item.isNotEmpty()) add(item)
+                        }
+                    }
+                    if (isEmpty() && historicalStatsSummary.isNotBlank()) add(historicalStatsSummary)
+                }
+
+                logDelivery(
+                    sessionId,
+                    "gemini_vision",
+                    ConnectorSecurity.maskSecret(apiKey),
+                    "screenshot_analysis",
+                    null,
+                    resp.code,
+                    true,
+                    false,
+                    latency,
+                    null,
+                )
+
+                GeminiVisionReport(
+                    usedGemini = true,
+                    modelUsed = model,
+                    detectedBalanceVes = if (parsed.has("saldo_ves") && !parsed.isNull("saldo_ves")) parsed.optDouble("saldo_ves") else null,
+                    detectedBetVes = if (parsed.has("apuesta_ves") && !parsed.isNull("apuesta_ves")) parsed.optDouble("apuesta_ves") else null,
+                    detectedBadPortals = if (parsed.has("portales_malos") && !parsed.isNull("portales_malos")) parsed.optInt("portales_malos") else null,
+                    detectedBoard = parsed.optString("tablero", localScan.dominantBoardHint),
+                    clearSummary = parsed.optString("resumen_claro", localScan.simpleSummary),
+                    observedPatterns = patterns,
+                    carefulAdvice = parsed.optString("consejo_cuidado", "Respeta tu límite de pérdida y evita apostar para recuperar."),
+                    rngReminder = parsed.optString("advertencia_rng", "Cada ronda nueva es al azar en el servidor (retorno 99%)."),
+                    latencyMs = latency,
+                )
+            }
+        } catch (e: Exception) {
+            val latency = System.currentTimeMillis() - start
+            logDelivery(
+                sessionId,
+                "gemini_vision",
+                ConnectorSecurity.maskSecret(apiKey),
+                "screenshot_analysis",
+                null,
+                null,
+                false,
+                true,
+                latency,
+                e.javaClass.simpleName,
+            )
+            buildLocalVisionFallback(
+                localScan,
+                historicalStatsSummary,
+                "sin conexión con Gemini (${e.javaClass.simpleName})",
+                latency,
+            )
+        }
+    }
 
     suspend fun testGeminiViaRustProxy(config: VaultSessionConfig, sessionId: String?): GeminiProbeResult =
         withContext(Dispatchers.IO) {

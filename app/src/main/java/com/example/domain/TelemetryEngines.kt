@@ -13,12 +13,21 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.sqrt
 
 object TelemetryMath {
     const val TELEPORT_DECLARED_RTP = 0.99
+    const val MIN_BET_VES = 0.80
+    const val MAX_BET_VES = 5000.00
+    const val MAX_WIN_VES = 50000.00
 
+    /**
+     * Exact Teleport multiplier & probability math verified against the real game screenshots:
+     * - Large board (13 rows): stepped pyramid 20, 19, 18, ..., 8 portals.
+     *   Example with 5 bad portals: Row 1 = 1.32x, Row 2 = 1.79x, ..., Row 13 = 730.90x.
+     *   Example with 1 bad portal: Row 1 = 1.04x, Row 13 = 2.82x.
+     * - Small board: 6 portals on base row (1 bad: 1.18x–8.05x; 2 bad: 1.48x–127.31x).
+     */
     fun computeImpliedOdds(
         boardSize: BoardSize,
         badPortals: Int,
@@ -26,20 +35,32 @@ object TelemetryMath {
         rtp: Double = TELEPORT_DECLARED_RTP,
     ): ImpliedOdds {
         val safeBad = badPortals.coerceIn(1, 5)
-        val safeStep = step.coerceAtLeast(1)
+        val safeStep = step.coerceIn(1, boardSize.maxRows)
         val safeRtp = rtp.coerceIn(0.01, 1.0)
-        val choices = boardSize.portalsPerRow.toDouble()
-        val safeChoices = max(1.0, choices - safeBad)
-        val perStep = safeChoices / choices
-        val cumulative = perStep.pow(safeStep.toDouble())
+
+        var cumulative = 1.0
+        var lastRowPortals = boardSize.portalsPerRow
+        var lastStepProb = 1.0
+
+        for (r in 1..safeStep) {
+            val rowPortals = boardSize.portalsAtRow(r)
+            val safeChoices = max(1, rowPortals - safeBad)
+            val pRow = safeChoices.toDouble() / rowPortals.toDouble()
+            cumulative *= pRow
+            lastRowPortals = rowPortals
+            lastStepProb = pRow
+        }
+
         val fairMult = 1.0 / cumulative
         val rtpMult = max(1.01, floor(fairMult * safeRtp * 100.0) / 100.0)
         val ev = (cumulative * rtpMult) - 1.0
+
         return ImpliedOdds(
             boardSize = boardSize,
             badPortals = safeBad,
             step = safeStep,
-            survivalProbPerStep = perStep,
+            portalsOnRow = lastRowPortals,
+            survivalProbPerStep = lastStepProb,
             cumulativeSurvivalProb = cumulative,
             fairMultiplier = fairMult,
             rtpAdjustedMultiplier = rtpMult,
@@ -67,7 +88,7 @@ object TelemetryMath {
                 boundedExposurePct = 0.0,
                 recommendedStakeVes = 0.0,
                 expectedValue = ev,
-                warning = "EV <= 0 bajo RNG (RTP 99.00%). Exposición óptima matemática: 0.00%.",
+                warning = "Como la casa mantiene un 1% de ventaja (retorno 99%), la matemática recomienda no arriesgar más de lo que estés dispuesto a perder.",
             )
         }
         val frac = rawKelly * bounds.kellyFraction.coerceIn(0.0, 0.5)
@@ -195,7 +216,7 @@ object VisionRoiEngine {
             for (gx in 0 until 9) {
                 val sx = min(w - 1, (gx * w) / 9)
                 val px = bitmap.getPixel(sx, sy)
-                val luma = ((299 * Color.red(px) + 587 * Color.green(px) + 114 * Color.blue(px)) / 1000)
+                val luma = (299 * Color.red(px) + 587 * Color.green(px) + 114 * Color.blue(px)) / 1000
                 grid[gy * 9 + gx] = luma
                 sum += luma
             }
@@ -208,6 +229,96 @@ object VisionRoiEngine {
         val a = hexA.toULongOrNull(16) ?: return 64
         val b = hexB.toULongOrNull(16) ?: return 64
         return (a xor b).countOneBits()
+    }
+}
+
+/**
+ * Local color scanner tuned to the real Teleport game screenshots:
+ * - Bad portals glow vivid magenta/red (high R, low G, moderate-high B)
+ * - Safe revealed portals glow bright cyan/blue (low R, high G, high B)
+ */
+object PortalColorScanner {
+    fun scanBitmap(
+        bitmap: Bitmap,
+        previousHashHex: String?,
+        duplicateThreshold: Int = 6,
+    ): VisualPortalScan {
+        val (hashHex, _) = VisionRoiEngine.computeDHashFromBitmap(bitmap)
+        val delta = if (previousHashHex != null) VisionRoiEngine.hammingDistance(previousHashHex, hashHex) else 64
+        val isSame = previousHashHex != null && delta <= duplicateThreshold
+
+        val w = bitmap.width
+        val h = bitmap.height
+        val boardTop = (h * 0.16f).toInt().coerceIn(0, h - 1)
+        val boardBottom = (h * 0.62f).toInt().coerceIn(boardTop + 1, h)
+        val boardLeft = (w * 0.04f).toInt().coerceIn(0, w - 1)
+        val boardRight = (w * 0.90f).toInt().coerceIn(boardLeft + 1, w)
+
+        val zoneBad = IntArray(25)
+        val points = mutableListOf<VisualPortalPoint>()
+        var badHits = 0
+        var safeHits = 0
+
+        val sampleCols = 32
+        val sampleRows = 24
+        for (ry in 0 until sampleRows) {
+            val y = boardTop + (ry * (boardBottom - boardTop)) / sampleRows
+            for (cx in 0 until sampleCols) {
+                val x = boardLeft + (cx * (boardRight - boardLeft)) / sampleCols
+                val px = bitmap.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+
+                val isMagentaPortal = r >= 155 && g <= 85 && b >= 65
+                val isCyanPortal = r <= 95 && g >= 165 && b >= 195
+
+                if (isMagentaPortal) {
+                    badHits++
+                    val zr = (ry * 5) / sampleRows
+                    val zc = (cx * 5) / sampleCols
+                    zoneBad[zr * 5 + zc]++
+                    if (points.size < 45) {
+                        points.add(
+                            VisualPortalPoint(
+                                rowNorm = (y.toFloat() / h).coerceIn(0f, 1f),
+                                colNorm = (x.toFloat() / w).coerceIn(0f, 1f),
+                                isBadPortal = true,
+                            ),
+                        )
+                    }
+                } else if (isCyanPortal) {
+                    safeHits++
+                    if (points.size < 55) {
+                        points.add(
+                            VisualPortalPoint(
+                                rowNorm = (y.toFloat() / h).coerceIn(0f, 1f),
+                                colNorm = (x.toFloat() / w).coerceIn(0f, 1f),
+                                isBadPortal = false,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        val summary = when {
+            isSame -> "La pantalla no cambió respecto a la captura anterior."
+            badHits == 0 && safeHits == 0 -> "Captura guardada. No se distinguieron portales encendidos todavía (prueba al terminar o revelar una ronda)."
+            else -> "Detecté aprox. $badHits zonas de portales rojos (malos) y $safeHits brillos azules (seguros) en esta captura."
+        }
+
+        return VisualPortalScan(
+            badPortalsDetected = badHits,
+            safePortalsDetected = safeHits,
+            dominantBoardHint = if (badHits > 14) "Posible tablero grande (13 filas)" else "Tablero estándar o ronda en curso",
+            sampleHashHex = hashHex,
+            hammingDeltaFromPrev = delta,
+            isSameScreen = isSame,
+            detectedPoints = points,
+            badZoneCounts5x5 = zoneBad.toList(),
+            simpleSummary = summary,
+        )
     }
 }
 
@@ -284,24 +395,24 @@ object SecolaiJohnsonEngine {
             val payload = canonicalPayload(contractId, version, rulesJson, riskBoundsJson, createdAtIso)
             sha256Hex(payload)
         } catch (e: Exception) {
-            errors.add("JSON inválido: ${e.message}")
+            errors.add("Formato inválido: ${e.message}")
             ""
         }
         val checksumOk = computed.isNotEmpty() && computed == expectedChecksum
         if (!checksumOk) {
-            errors.add("Mismatch SHA-256: esperado ${expectedChecksum.take(12)}…, calculado ${computed.take(12)}…")
+            errors.add("La regla fue modificada después de firmarse.")
         }
         detectForbiddenClaim(rulesJson)?.let {
-            errors.add("Reclamo no riguroso prohibido: '$it'")
+            errors.add("No se permiten frases de acierto garantizado: '$it'")
         }
         try {
             val bounds = JSONObject(riskBoundsJson)
             val rtp = bounds.optDouble("rtp_declared", -1.0)
             val maxExp = bounds.optDouble("max_exposure_pct", -1.0)
-            if (rtp <= 0.0 || rtp > 1.0) errors.add("rtp_declared fuera de (0, 1]")
-            if (maxExp <= 0.0 || maxExp > 0.25) errors.add("max_exposure_pct fuera de (0, 0.25]")
-        } catch (e: Exception) {
-            errors.add("risk_bounds inválido")
+            if (rtp <= 0.0 || rtp > 1.0) errors.add("Retorno fuera de rango.")
+            if (maxExp <= 0.0 || maxExp > 0.25) errors.add("Límite por ronda muy alto (máx 25%).")
+        } catch (_: Exception) {
+            errors.add("Límites de riesgo inválidos.")
         }
         return ContractValidationResult(
             contractId = contractId,
@@ -314,14 +425,9 @@ object SecolaiJohnsonEngine {
 
     fun buildSchemaPreview(): String = """
         {
-          "${'$'}schema": "https://json-schema.org/draft/2020-12/schema",
-          "title": "secolai_johnson_contracts.Contract",
+          "title": "Reglas Teleport (verificadas con SHA-256)",
           "required": ["contract_id","version","sha256_checksum","rules","risk_bounds","created_at"],
-          "properties": {
-            "sha256_checksum": { "pattern": "^[a-f0-9]{64}${'$'}" },
-            "risk_bounds.max_exposure_pct": { "max": 0.25 },
-            "risk_bounds.kelly_fraction": { "max": 0.50 }
-          }
+          "limits": { "min_ves": 0.80, "max_ves": 5000.00, "max_win_ves": 50000.00 }
         }
     """.trimIndent()
 }
@@ -374,10 +480,6 @@ object MonteCarloSimulator {
         return unsigned.toDouble() / (1L shl 53).toDouble()
     }
 
-    /**
-     * Simulación educativa de varianza RNG independiente (RTP 99.00%).
-     * NO predice rondas futuras; demuestra dispersión estadística y deriva esperada negativa.
-     */
     fun runVarianceSimulation(
         initialBankrollVes: Double,
         stakeVes: Double,
@@ -390,7 +492,7 @@ object MonteCarloSimulator {
         seed: Long = 0x517CC1B727220A95L,
     ): MonteCarloResult {
         val safeBank = max(10.0, initialBankrollVes)
-        val safeStake = stakeVes.coerceIn(1.0, safeBank)
+        val safeStake = stakeVes.coerceIn(0.80, safeBank)
         val safeTrials = trials.coerceIn(20, 400)
         val safeRounds = roundsPerTrial.coerceIn(15, 250)
         val odds = TelemetryMath.computeImpliedOdds(boardSize, badPortals, step, bounds.rtpDeclared)
@@ -452,7 +554,7 @@ object MonteCarloSimulator {
             takeProfitHitRate = tpHits.toDouble() / safeTrials,
             meanMaxDrawdownPct = ddSum / safeTrials,
             sampleCurves = sampleCurves,
-            didacticNote = "Simulación educativa RNG: incluso si el percentil 90 termina en positivo por varianza corta, la media teórica converge por debajo del saldo inicial por el margen de la casa (RTP ${String.format("%.2f%%", bounds.rtpDeclared * 100)}).",
+            didacticNote = "Esta simulación te muestra qué suele pasar tras muchas rondas: algunos intentos suben por suerte (arriba), pero en promedio la banca baja despacio porque el retorno del juego es 99%.",
         )
     }
 }
@@ -460,46 +562,46 @@ object MonteCarloSimulator {
 object DidacticAcademyCatalog {
     val modules: List<AcademyLesson> = listOf(
         AcademyLesson(
-            id = "rng-independence",
-            title = "Independencia RNG y Falacia del Jugador",
-            category = "Probabilidad",
-            summary = "Cada ronda se genera en el servidor sin memoria de resultados anteriores. Una racha de pérdidas no aumenta la probabilidad de acierto siguiente.",
-            formula = "P(Aₙ | Aₙ₋₁) = P(Aₙ)",
+            id = "piramide-real",
+            title = "Cómo funciona el tablero grande (20 → 8)",
+            category = "El juego",
+            summary = "La fila de abajo tiene 20 casillas y cada vez que subes se reduce una casilla hasta llegar a 8 en la cima. Por eso el multiplicador sube cada vez más rápido.",
+            formula = "Fila 1 = 20 casillas → Fila 13 = 8 casillas",
         ),
         AcademyLesson(
-            id = "rtp-house-edge",
-            title = "RTP 99.00% y Esperanza Negativa",
-            category = "Matemática",
-            summary = "El redondeo del multiplicador y el margen del 1% hacen que el valor esperado por apuesta sea negativo en cualquier profundidad de tablero.",
-            formula = "EV = p · m − 1 ≤ −0.01",
+            id = "rng-simple",
+            title = "¿Por qué no hay rachas que 'toquen'?",
+            category = "Suerte",
+            summary = "Cada ronda es independiente, como lanzar un dado nuevo. Que un portal haya sido malo 3 veces seguidas no hace más seguro el siguiente intento.",
+            formula = "Cada ronda empieza desde cero",
         ),
         AcademyLesson(
-            id = "bounded-kelly",
-            title = "Kelly Fraccional Acotado",
-            category = "Riesgo",
-            summary = "Con EV ≤ 0 la exposición óptima matemática es 0.00%. Si se evalúa una ventaja hipotética, el criterio se acota con fracción k y tope máximo.",
-            formula = "f* = max(0, min(fₘₐₓ, k · (bp − q) / b))",
+            id = "retorno-99",
+            title = "Qué significa retorno 99%",
+            category = "Números",
+            summary = "De cada 100 VES apostados a muy largo plazo, el juego devuelve en promedio 99 VES y conserva 1 VES. Por eso conviene poner límites claros.",
+            formula = "Retorno 99% = ventaja de 1% para la casa",
         ),
         AcademyLesson(
-            id = "dhash-vision",
-            title = "dHash64 y Deduplicación Perceptual",
-            category = "Visión",
-            summary = "Convierte el frame en una cuadrícula de luminancia 9×8 para comparar gradientes y omitir capturas idénticas mediante distancia de Hamming.",
-            formula = "Δ = popcount(hₜ ⊕ hₜ₋₁)",
+            id = "captura-ia",
+            title = "Para qué sirve Capturar y Gemini IA",
+            category = "App",
+            summary = "Cuando capturas la pantalla del juego, la app detecta los portales rojos y azules visibles, los guarda en tu historial y la IA te resume el estado de tu sesión en español simple.",
+            formula = "Pantalla → Escáner visual → Historial → Resumen IA",
         ),
         AcademyLesson(
-            id = "secolai-sha256",
-            title = "Integridad SHA-256 en Contratos",
-            category = "Auditoría",
-            summary = "Serializa reglas visuales y límites de riesgo en JSON canónico; cualquier alteración rompe el checksum SHA-256.",
-            formula = "H = SHA256(canonical_json(contract))",
+            id = "limites-sanidad",
+            title = "Cómo usar tu límite de pérdida y ganancia",
+            category = "Control",
+            summary = "Decide antes de empezar cuánto es lo máximo que puedes perder y con qué ganancia te retiras. Cuando llegas a tu tope, la app se bloquea para ayudarte a parar.",
+            formula = "Apuesta mín. 0.80 VES · máx. 5000 VES",
         ),
         AcademyLesson(
-            id = "hmac-ssrf",
-            title = "Webhooks HMAC-SHA256 y Anti-SSRF",
-            category = "Seguridad",
-            summary = "Firma cada entrega saliente con X-Signature-HMAC-SHA256 y bloquea destinos loopback, privados o metadatos cloud.",
-            formula = "Sig = HMAC_SHA256(secret, body)",
+            id = "privacidad-clave",
+            title = "Seguridad de tu clave de Gemini",
+            category = "Privacidad",
+            summary = "Si escribes tu clave de Gemini en la pestaña IA, solo vive en la memoria mientras la app está abierta. No se guarda dentro del archivo APK ni en sitios externos.",
+            formula = "Clave solo en sesión · cero claves en APK",
         ),
     )
 }

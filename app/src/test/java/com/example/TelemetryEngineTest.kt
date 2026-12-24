@@ -114,4 +114,54 @@ class TelemetryEngineTest {
         assertTrue(r1.sampleCurves.isNotEmpty())
         assertTrue(com.example.domain.DidacticAcademyCatalog.modules.size >= 6)
     }
+
+    @Test
+    fun largeBoardMatchesExactSteppedPyramidMultipliersFromScreenshots() {
+        // Row counts from row 1 (bottom) to row 13 (top): 20, 19, ..., 8
+        assertEquals(20, BoardSize.LARGE.portalsAtRow(1))
+        assertEquals(8, BoardSize.LARGE.portalsAtRow(13))
+
+        val b5r1 = TelemetryMath.computeImpliedOdds(BoardSize.LARGE, badPortals = 5, step = 1, rtp = 0.99)
+        val b5r2 = TelemetryMath.computeImpliedOdds(BoardSize.LARGE, badPortals = 5, step = 2, rtp = 0.99)
+        val b5r13 = TelemetryMath.computeImpliedOdds(BoardSize.LARGE, badPortals = 5, step = 13, rtp = 0.99)
+        assertEquals(1.32, b5r1.rtpAdjustedMultiplier, 0.02)
+        assertEquals(1.79, b5r2.rtpAdjustedMultiplier, 0.02)
+        assertEquals(730.90, b5r13.rtpAdjustedMultiplier, 0.05)
+
+        val b1r1 = TelemetryMath.computeImpliedOdds(BoardSize.LARGE, badPortals = 1, step = 1, rtp = 0.99)
+        val b1r13 = TelemetryMath.computeImpliedOdds(BoardSize.LARGE, badPortals = 1, step = 13, rtp = 0.99)
+        assertEquals(1.04, b1r1.rtpAdjustedMultiplier, 0.02)
+        assertEquals(2.82, b1r13.rtpAdjustedMultiplier, 0.02)
+
+        val b2r13 = TelemetryMath.computeImpliedOdds(BoardSize.LARGE, badPortals = 2, step = 13, rtp = 0.99)
+        val b3r13 = TelemetryMath.computeImpliedOdds(BoardSize.LARGE, badPortals = 3, step = 13, rtp = 0.99)
+        val b4r13 = TelemetryMath.computeImpliedOdds(BoardSize.LARGE, badPortals = 4, step = 13, rtp = 0.99)
+        assertEquals(8.95, b2r13.rtpAdjustedMultiplier, 0.03)
+        assertEquals(32.24, b3r13.rtpAdjustedMultiplier, 0.05)
+        assertEquals(137.04, b4r13.rtpAdjustedMultiplier, 0.10)
+    }
+
+    @Test
+    fun portalColorScannerDetectsMagentaAndCyanZones() {
+        val bmp = android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888)
+        // Paint dark background
+        bmp.eraseColor(android.graphics.Color.rgb(15, 17, 26))
+        // Paint magenta bad portal spot inside board area (y: 16..62, x: 4..90)
+        for (y in 28..42) {
+            for (x in 25..40) {
+                bmp.setPixel(x, y, android.graphics.Color.rgb(220, 40, 110))
+            }
+        }
+        // Paint cyan safe portal spot inside board area
+        for (y in 45..55) {
+            for (x in 55..70) {
+                bmp.setPixel(x, y, android.graphics.Color.rgb(30, 210, 240))
+            }
+        }
+        val scan = com.example.domain.PortalColorScanner.scanBitmap(bmp, previousHashHex = null)
+        assertTrue("Expected magenta bad portal zones", scan.badPortalsDetected > 0)
+        assertTrue("Expected cyan safe portal zones", scan.safePortalsDetected > 0)
+        assertEquals(25, scan.badZoneCounts5x5.size)
+        assertFalse(scan.isSameScreen)
+    }
 }

@@ -42,18 +42,29 @@ pub enum BoardSize {
 }
 
 impl BoardSize {
-    /// Number of portal columns/choices per row for each Teleport board configuration.
+    /// Base number of portal columns/choices per row for each Teleport board configuration.
     pub fn portals_per_row(self) -> u8 {
         match self {
             BoardSize::Small => 6,
-            BoardSize::Large => 10,
+            BoardSize::Large => 20,
         }
     }
 
     pub fn max_rows(self) -> u8 {
         match self {
+            BoardSize::Small => 12,
+            BoardSize::Large => 13,
+        }
+    }
+
+    /// Stepped pyramid width at 1-based row (Large: 20 at row 1 down to 8 at row 13).
+    pub fn portals_at_row(self, row_one_based: u8) -> u8 {
+        match self {
             BoardSize::Small => 6,
-            BoardSize::Large => 10,
+            BoardSize::Large => {
+                let r = row_one_based.clamp(1, 13);
+                (20 - (r - 1)).max(8)
+            }
         }
     }
 }
@@ -191,10 +202,16 @@ pub fn compute_implied_odds(
     if rtp <= 0.0 || rtp > 1.0 {
         return Err(TelemetryError::InvalidRtp(rtp));
     }
-    let choices = board_size.portals_per_row() as f64;
-    let safe_choices = (choices - bad_portals as f64).max(1.0);
-    let per_step_survival = safe_choices / choices;
-    let cumulative_survival = per_step_survival.powi(step.max(1) as i32);
+    let safe_step = step.clamp(1, board_size.max_rows());
+    let mut cumulative_survival = 1.0_f64;
+    let mut per_step_survival = 1.0_f64;
+    for r in 1..=safe_step {
+        let choices = board_size.portals_at_row(r) as f64;
+        let safe_choices = (choices - bad_portals as f64).max(1.0);
+        let p_row = safe_choices / choices;
+        cumulative_survival *= p_row;
+        per_step_survival = p_row;
+    }
     let fair_multiplier = 1.0 / cumulative_survival;
     let rtp_adjusted_multiplier = (fair_multiplier * rtp * 100.0).floor() / 100.0;
     let ev = (cumulative_survival * rtp_adjusted_multiplier) - 1.0;
@@ -202,7 +219,7 @@ pub fn compute_implied_odds(
     Ok(ImpliedOdds {
         board_size,
         bad_portals,
-        step: step.max(1),
+        step: safe_step,
         survival_prob_per_step: per_step_survival,
         cumulative_survival_prob: cumulative_survival,
         fair_multiplier,

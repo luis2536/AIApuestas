@@ -125,9 +125,8 @@ fun FsmStatusBadge(state: TelemetryState, modifier: Modifier = Modifier) {
                     .background(accent),
             )
             Text(
-                text = state.label,
+                text = state.simpleLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
                 ),
                 color = accent,

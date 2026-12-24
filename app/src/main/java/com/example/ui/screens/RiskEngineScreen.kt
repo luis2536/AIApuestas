@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -90,8 +91,8 @@ fun RiskEngineScreen(
         item {
             Spacer(modifier = Modifier.height(6.dp))
             TelemetryHeroHeader(
-                title = "Motor de Riesgo",
-                subtitle = "Odds implícitas, Kelly acotado, Monte Carlo y Academia RNG",
+                title = "Guía y Límites",
+                subtitle = "Premios reales de Teleport, simulador fácil y cuidado de saldo",
                 state = uiState.fsmState,
             )
         }
@@ -100,12 +101,12 @@ fun RiskEngineScreen(
             item {
                 TelemetryCard(borderColor = DangerMagenta) {
                     Text(
-                        text = "LOCKED_STOP_LOSS ACTIVO",
+                        text = "Llegaste a tu límite de pérdida",
                         style = MaterialTheme.typography.titleMedium,
                         color = DangerMagenta,
                     )
                     Text(
-                        text = "El drawdown alcanzó el límite configurado (${String.format("%.2f", bounds.stopLossVes)} VES). Nuevas capturas y registros están bloqueados hasta confirmación manual.",
+                        text = "Alcanzaste tu tope de pérdida (${String.format("%.0f", bounds.stopLossVes)} VES). Capturas y registros nuevos están en pausa para ayudarte a parar.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextPrimary,
                     )
@@ -120,9 +121,18 @@ fun RiskEngineScreen(
             }
         }
 
+        // Official limits verified from the real Teleport screenshots
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricTile("Apuesta mín.", "${String.format("%.2f", TelemetryMath.MIN_BET_VES)} VES", TextPrimary, Modifier.weight(1f))
+                MetricTile("Apuesta máx.", "5000 VES", SafeCyan, Modifier.weight(1f))
+                MetricTile("Premio máx.", "50000 VES", PrimaryLime, Modifier.weight(1f))
+            }
+        }
+
         item {
             TelemetryCard {
-                Text("Configuración de tablero y portales", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text("Elige el tablero que estás jugando", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BoardSize.entries.forEach { size ->
                         val active = size == uiState.boardSize
@@ -144,7 +154,7 @@ fun RiskEngineScreen(
                         )
                     }
                 }
-                Text("Portales malos (1–5): ${uiState.badPortals}", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Text("Número de portales malos (rojos): ${uiState.badPortals}", style = MaterialTheme.typography.bodySmall, color = TextMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     (1..5).forEach { bad ->
                         val active = bad == uiState.badPortals
@@ -165,7 +175,7 @@ fun RiskEngineScreen(
                         )
                     }
                 }
-                Text("Paso objetivo: ${uiState.targetStep}", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Text("¿Hasta qué fila te gustaría subir?: Fila ${uiState.targetStep} (${odds.portalsOnRow} casillas)", style = MaterialTheme.typography.bodySmall, color = TextMuted)
                 Slider(
                     value = uiState.targetStep.toFloat(),
                     onValueChange = { onUpdateRisk(uiState.boardSize, uiState.badPortals, it.toInt(), bounds) },
@@ -178,14 +188,9 @@ fun RiskEngineScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile("P(superv.)", String.format("%.2f%%", odds.cumulativeSurvivalProb * 100), SafeCyan, Modifier.weight(1f))
-                    MetricTile("Mult. 99%", String.format("%.2fx", odds.rtpAdjustedMultiplier), PrimaryLime, Modifier.weight(1f))
-                    MetricTile("EV / unidad", String.format("%+.2f%%", odds.expectedValuePerUnit * 100), if (odds.expectedValuePerUnit >= 0) PrimaryLime else DangerMagenta, Modifier.weight(1f))
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricTile("Kelly crudo", String.format("%.2f%%", kelly.rawKellyFraction * 100), WarningAmber, Modifier.weight(1f))
-                    MetricTile("Exp. acot.", String.format("%.2f%%", kelly.boundedExposurePct * 100), SafeCyan, Modifier.weight(1f))
-                    MetricTile("Stake ópt.", String.format("%.2f", kelly.recommendedStakeVes), if (kelly.recommendedStakeVes == 0.0) WarningAmber else PrimaryLime, Modifier.weight(1f))
+                    MetricTile("Prob. de llegar", String.format("%.2f%%", odds.cumulativeSurvivalProb * 100), SafeCyan, Modifier.weight(1f))
+                    MetricTile("Premio fila", String.format("%.2fx", odds.rtpAdjustedMultiplier), PrimaryLime, Modifier.weight(1f))
+                    MetricTile("Ventaja casa", "1.0%", WarningAmber, Modifier.weight(1f))
                 }
                 kelly.warning?.let { warning ->
                     Surface(
@@ -200,7 +205,72 @@ fun RiskEngineScreen(
             }
         }
 
-        // Didactic Monte Carlo Variance Lab
+        // Exact Pyramid Multiplier Table (rows 1..13 for LARGE 20->8 or 1..12 for SMALL)
+        item {
+            TelemetryCard {
+                Text(
+                    text = if (uiState.boardSize == BoardSize.LARGE) {
+                        "Premios reales del tablero Grande (20 → 8)"
+                    } else {
+                        "Premios estimados del tablero Pequeño (6 casillas)"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Surface(
+                    color = BgObsidian,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Fila", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            Text("Casillas", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            Text("Prob. llegar", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            Text("Premio", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        }
+                        HorizontalDivider(color = SurfaceBorder)
+                        (1..uiState.boardSize.maxRows).forEach { rowNum ->
+                            val rowOdds = TelemetryMath.computeImpliedOdds(uiState.boardSize, uiState.badPortals, rowNum, bounds.rtpDeclared)
+                            val isSelectedRow = rowNum == uiState.targetStep
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isSelectedRow) SecondaryPurpleFill else Color.Transparent, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Fila $rowNum",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isSelectedRow) FontWeight.Bold else FontWeight.Normal,
+                                    ),
+                                    color = if (isSelectedRow) PrimaryLime else TextPrimary,
+                                )
+                                Text(
+                                    text = "${rowOdds.portalsOnRow}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = TextMuted,
+                                )
+                                Text(
+                                    text = String.format("%.2f%%", rowOdds.cumulativeSurvivalProb * 100),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = SafeCyan,
+                                )
+                                Text(
+                                    text = String.format("%.2fx", rowOdds.rtpAdjustedMultiplier),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold),
+                                    color = PrimaryLime,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Didactic Monte Carlo Simulator
         item {
             TelemetryCard(borderColor = SecondaryPurpleBorder.copy(alpha = 0.7f)) {
                 Row(
@@ -209,13 +279,13 @@ fun RiskEngineScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Laboratorio Monte Carlo (Educativo)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                        Text("120 trayectorias × 80 rondas · RNG independiente RTP 99%", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        Text("Simulador: ¿qué pasaría en 80 rondas?", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text("Prueba 120 sesiones al azar para ver cuánto sube y baja el saldo", style = MaterialTheme.typography.bodySmall, color = TextMuted)
                     }
                     Icon(Icons.Filled.ShowChart, contentDescription = null, tint = SafeCyan)
                 }
                 PrimaryLimeButton(
-                    text = "Simular varianza RNG",
+                    text = "Correr simulación",
                     icon = Icons.Filled.ShowChart,
                     testTag = "btn_run_monte_carlo",
                     modifier = Modifier.fillMaxWidth(),
@@ -231,7 +301,7 @@ fun RiskEngineScreen(
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(148.dp),
+                            .height(144.dp),
                     ) {
                         val baseNorm = ((mc.initialBankrollVes - minVal) / (maxVal - minVal)).toFloat()
                         val baseY = size.height - baseNorm * (size.height - 16f) - 8f
@@ -260,88 +330,44 @@ fun RiskEngineScreen(
                     }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("P10", String.format("%.0f", mc.p10FinalBankroll), DangerMagenta, Modifier.weight(1f))
-                        MetricTile("Media", String.format("%.0f", mc.meanFinalBankroll), WarningAmber, Modifier.weight(1f))
-                        MetricTile("P90", String.format("%.0f", mc.p90FinalBankroll), PrimaryLime, Modifier.weight(1f))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("Hit SL", String.format("%.0f%%", mc.stopLossHitRate * 100), DangerMagenta, Modifier.weight(1f))
-                        MetricTile("Hit TP", String.format("%.0f%%", mc.takeProfitHitRate * 100), PrimaryLime, Modifier.weight(1f))
-                        MetricTile("DD Medio", String.format("%.1f%%", mc.meanMaxDrawdownPct * 100), SafeCyan, Modifier.weight(1f))
+                        MetricTile("Mal día", String.format("%.0f", mc.p10FinalBankroll), DangerMagenta, Modifier.weight(1f))
+                        MetricTile("Promedio", String.format("%.0f", mc.meanFinalBankroll), WarningAmber, Modifier.weight(1f))
+                        MetricTile("Buen día", String.format("%.0f", mc.p90FinalBankroll), PrimaryLime, Modifier.weight(1f))
                     }
                     Text(mc.didacticNote, style = MaterialTheme.typography.bodySmall, color = TextMuted)
                 }
             }
         }
 
+        // Personal Stop-Loss / Take-Profit limits
         item {
             TelemetryCard {
-                Text("Límites de protección de capital", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Text("Stop-Loss: ${String.format("%.0f", bounds.stopLossVes)} VES", style = MaterialTheme.typography.bodySmall, color = DangerMagenta)
+                Text("Mis límites personales", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text("Parar si pierdo: ${String.format("%.0f", bounds.stopLossVes)} VES", style = MaterialTheme.typography.bodySmall, color = DangerMagenta)
                 Slider(
                     value = bounds.stopLossVes.toFloat(),
                     onValueChange = { onUpdateRisk(uiState.boardSize, uiState.badPortals, uiState.targetStep, bounds.copy(stopLossVes = it.toDouble())) },
                     valueRange = 20f..1000f,
                     colors = SliderDefaults.colors(thumbColor = DangerMagenta, activeTrackColor = DangerMagenta),
                 )
-                Text("Take-Profit: ${String.format("%.0f", bounds.takeProfitVes)} VES", style = MaterialTheme.typography.bodySmall, color = PrimaryLime)
+                Text("Retirarme si gano: ${String.format("%.0f", bounds.takeProfitVes)} VES", style = MaterialTheme.typography.bodySmall, color = PrimaryLime)
                 Slider(
                     value = bounds.takeProfitVes.toFloat(),
                     onValueChange = { onUpdateRisk(uiState.boardSize, uiState.badPortals, uiState.targetStep, bounds.copy(takeProfitVes = it.toDouble())) },
                     valueRange = 50f..2000f,
                     colors = SliderDefaults.colors(thumbColor = PrimaryLime, activeTrackColor = PrimaryLime),
                 )
-                Text("Exposición máxima: ${String.format("%.1f%%", bounds.maxExposurePct * 100)}", style = MaterialTheme.typography.bodySmall, color = SafeCyan)
+                Text("Máximo por ronda: ${String.format("%.1f%%", bounds.maxExposurePct * 100)} de mi saldo", style = MaterialTheme.typography.bodySmall, color = SafeCyan)
                 Slider(
                     value = bounds.maxExposurePct.toFloat(),
                     onValueChange = { onUpdateRisk(uiState.boardSize, uiState.badPortals, uiState.targetStep, bounds.copy(maxExposurePct = it.toDouble())) },
                     valueRange = 0.005f..0.15f,
                     colors = SliderDefaults.colors(thumbColor = SafeCyan, activeTrackColor = SafeCyan),
                 )
-                Text("Fracción Kelly: ${String.format("%.2fx", bounds.kellyFraction)}", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                Slider(
-                    value = bounds.kellyFraction.toFloat(),
-                    onValueChange = { onUpdateRisk(uiState.boardSize, uiState.badPortals, uiState.targetStep, bounds.copy(kellyFraction = it.toDouble())) },
-                    valueRange = 0.05f..0.50f,
-                    colors = SliderDefaults.colors(thumbColor = SecondaryPurpleBorder, activeTrackColor = SecondaryPurpleBorder),
-                )
             }
         }
 
-        item {
-            TelemetryCard {
-                Text("Tabla de calibración implícita (Pasos 1–5)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Surface(
-                    color = BgObsidian,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, SurfaceBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Paso", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                            Text("P(acum)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                            Text("Fair", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                            Text("RTP 99%", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                            Text("EV", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                        }
-                        HorizontalDivider(color = SurfaceBorder)
-                        (1..5).forEach { s ->
-                            val rowOdds = TelemetryMath.computeImpliedOdds(uiState.boardSize, uiState.badPortals, s, bounds.rtpDeclared)
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("S$s", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = TextPrimary)
-                                Text(String.format("%.1f%%", rowOdds.cumulativeSurvivalProb * 100), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = SafeCyan)
-                                Text(String.format("%.2fx", rowOdds.fairMultiplier), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = TextMuted)
-                                Text(String.format("%.2fx", rowOdds.rtpAdjustedMultiplier), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold), color = PrimaryLime)
-                                Text(String.format("%+.1f%%", rowOdds.expectedValuePerUnit * 100), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = DangerMagenta)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Didactic Academy Modules
+        // Plain-Spanish Didactic Academy
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -349,7 +375,7 @@ fun RiskEngineScreen(
                 modifier = Modifier.padding(top = 4.dp),
             ) {
                 Icon(Icons.Filled.School, contentDescription = null, tint = PrimaryLime)
-                Text("Academia Didáctica · Telemetría & RNG", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text("Aprende paso a paso", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             }
         }
 

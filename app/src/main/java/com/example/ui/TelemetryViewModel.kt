@@ -18,10 +18,12 @@ import com.example.domain.ContractValidationResult
 import com.example.domain.DropOldestFrameQueue
 import com.example.domain.FrameQueueSnapshot
 import com.example.domain.GeminiProbeResult
+import com.example.domain.GeminiVisionReport
 import com.example.domain.ImpliedOdds
 import com.example.domain.KellyEvaluation
 import com.example.domain.MonteCarloResult
 import com.example.domain.MonteCarloSimulator
+import com.example.domain.PortalColorScanner
 import com.example.domain.RiskBounds
 import com.example.domain.RoundOutcome
 import com.example.domain.SecolaiJohnsonEngine
@@ -30,6 +32,7 @@ import com.example.domain.TelemetryMath
 import com.example.domain.TelemetryState
 import com.example.domain.VaultSessionConfig
 import com.example.domain.VisionRoiEngine
+import com.example.domain.VisualPortalScan
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -50,8 +53,9 @@ import java.util.UUID
 data class TelemetryUiState(
     val fsmState: TelemetryState = TelemetryState.IDLE,
     val selectedSessionId: String? = null,
-    val boardSize: BoardSize = BoardSize.SMALL,
-    val badPortals: Int = 1,
+    val browserUrl: String = "https://www.google.com",
+    val boardSize: BoardSize = BoardSize.LARGE,
+    val badPortals: Int = 5,
     val targetStep: Int = 1,
     val simBankrollVes: Double = 1000.0,
     val riskBounds: RiskBounds = RiskBounds(),
@@ -59,10 +63,16 @@ data class TelemetryUiState(
     val dhashThreshold: Int = 6,
     val lastDhashHex: String? = null,
     val lastMeanLuma: Double? = null,
-    val lastFrameMessage: String = "Listo. Carga un frame con el Photo Picker o calibra las ROIs.",
+    val lastFrameMessage: String = "Abre Google o tu juego arriba, juega y toca «Capturar y Analizar» cuando quieras revisar una pantalla.",
     val selectedBitmap: Bitmap? = null,
     val selectedRoiKey: String = "saldo_ves",
     val queueSnapshot: FrameQueueSnapshot = FrameQueueSnapshot(0, 8, 0),
+    val lastPortalScan: VisualPortalScan? = null,
+    val lastGeminiVision: GeminiVisionReport? = null,
+    val badPortalHeatmap5x5: List<Int> = List(25) { 0 },
+    val capturesAnalyzedCount: Int = 0,
+    val showOverlayOnPreview: Boolean = true,
+    val isAnalyzingVision: Boolean = false,
     val lastValidation: ContractValidationResult? = null,
     val lastGeminiProbe: GeminiProbeResult? = null,
     val vaultConfig: VaultSessionConfig = VaultSessionConfig(),
@@ -123,15 +133,47 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         TelemetryMath.computeSessionStats(1000.0, emptyList(), emptyList(), RiskBounds()),
     )
 
+    private var defaultSessionRequested = false
+
     init {
         viewModelScope.launch {
             repository.ensureDefaults()
             repository.observeSessions().collect { list ->
-                if (_uiState.value.selectedSessionId == null && list.isNotEmpty()) {
-                    val first = list.first()
-                    selectSession(first)
+                if (list.isEmpty() && !defaultSessionRequested) {
+                    defaultSessionRequested = true
+                    val created = repository.createSession("Mi Sesión", 1000.0, _uiState.value.riskBounds)
+                    selectSession(created)
+                } else if (_uiState.value.selectedSessionId == null && list.isNotEmpty()) {
+                    selectSession(list.first())
                 }
             }
+        }
+    }
+
+    fun updateBrowserUrl(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        val normalized = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else if (trimmed.contains('.') && !trimmed.contains(' ')) {
+            "https://$trimmed"
+        } else {
+            "https://www.google.com/search?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        }
+        _uiState.update { it.copy(browserUrl = normalized) }
+    }
+
+    fun toggleOverlayOnPreview() {
+        _uiState.update { it.copy(showOverlayOnPreview = !it.showOverlayOnPreview) }
+    }
+
+    fun resetHeatmap() {
+        _uiState.update {
+            it.copy(
+                badPortalHeatmap5x5 = List(25) { 0 },
+                capturesAnalyzedCount = 0,
+                lastFrameMessage = "Mapa de capturas reiniciado. Toma una nueva captura para empezar a comparar.",
+            )
         }
     }
 
@@ -224,9 +266,9 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                     simBankrollVes = after,
                     fsmState = nextFsm,
                     historyStatusMessage = if (nextFsm == TelemetryState.LOCKED_STOP_LOSS) {
-                        "STOP-LOSS alcanzado. Estado bloqueado en LOCKED_STOP_LOSS."
+                        "Llegaste a tu límite de pérdida. La app se bloqueó para ayudarte a parar."
                     } else {
-                        "Ronda #${round.roundIndex} guardada (Δ ${String.format("%+.2f", netPnl)} VES)."
+                        "Ronda #${round.roundIndex} guardada (${String.format("%+.2f", netPnl)} VES)."
                     },
                 )
             }
@@ -237,8 +279,108 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 selectedBitmap = bitmap,
-                lastFrameMessage = "Imagen cargada (${bitmap.width}×${bitmap.height}). Lista para análisis perceptual.",
+                lastFrameMessage = "Imagen lista (${bitmap.width}×${bitmap.height}). Toca «Capturar y Analizar» para revisarla.",
             )
+        }
+    }
+
+    fun analyzeCapturedBitmap(bitmap: Bitmap) {
+        val state = _uiState.value
+        if (state.fsmState == TelemetryState.LOCKED_STOP_LOSS) {
+            _uiState.update { it.copy(lastFrameMessage = "Límite de pérdida alcanzado. Libéralo en la pestaña Guía si deseas seguir.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    selectedBitmap = bitmap,
+                    fsmState = TelemetryState.CAPTURING,
+                    isAnalyzingVision = true,
+                    lastFrameMessage = "Revisando colores y portales de la captura...",
+                )
+            }
+            val localScan = PortalColorScanner.scanBitmap(
+                bitmap = bitmap,
+                previousHashHex = state.lastDhashHex,
+                duplicateThreshold = state.dhashThreshold,
+            )
+            val (_, luma) = VisionRoiEngine.computeDHashFromBitmap(bitmap)
+            frameQueue.push(localScan.sampleHashHex)
+            val snap = frameQueue.snapshot()
+            frameQueue.pop()
+            val postSnap = frameQueue.snapshot()
+
+            val updatedHeatmap = if (localScan.isSameScreen) {
+                state.badPortalHeatmap5x5
+            } else {
+                state.badPortalHeatmap5x5.mapIndexed { idx, old ->
+                    old + (localScan.badZoneCounts5x5.getOrNull(idx) ?: 0)
+                }
+            }
+            val updatedCount = if (localScan.isSameScreen) state.capturesAnalyzedCount else state.capturesAnalyzedCount + 1
+
+            _uiState.update {
+                it.copy(
+                    fsmState = TelemetryState.ANALYZING,
+                    lastPortalScan = localScan,
+                    lastDhashHex = localScan.sampleHashHex,
+                    lastMeanLuma = luma,
+                    badPortalHeatmap5x5 = updatedHeatmap,
+                    capturesAnalyzedCount = updatedCount,
+                    queueSnapshot = snap,
+                )
+            }
+
+            val stats = sessionStats.value
+            val historySummary = if (stats.totalRounds > 0) {
+                "Llevas ${stats.totalRounds} rondas guardadas (${stats.wins} ganadas, ${stats.losses} perdidas, saldo ${String.format("%.2f", stats.netPnlVes)} VES de diferencia)."
+            } else {
+                "Todavía no hay rondas guardadas manualmente en esta sesión. Capturas comparadas: $updatedCount."
+            }
+
+            val visionReport = repository.analyzeBitmapWithGemini(
+                bitmap = bitmap,
+                config = state.vaultConfig,
+                localScan = localScan,
+                historicalStatsSummary = historySummary,
+                sessionId = state.selectedSessionId,
+            )
+
+            val warnings = JSONArray()
+                .put(visionReport.clearSummary)
+                .put(visionReport.rngReminder)
+                .toString()
+
+            val sessionId = state.selectedSessionId
+            if (sessionId != null) {
+                repository.recordFrameDetection(
+                    FrameDetectionEntity(
+                        id = UUID.randomUUID().toString(),
+                        sessionId = sessionId,
+                        dhashHex = localScan.sampleHashHex,
+                        hammingDelta = localScan.hammingDeltaFromPrev,
+                        skippedDuplicate = localScan.isSameScreen,
+                        parserSource = if (visionReport.usedGemini) "gemini_vision" else "local_rust",
+                        detectedState = if (localScan.isSameScreen) "MISMA_PANTALLA" else "CAPTURA_ANALIZADA",
+                        detectedBalance = visionReport.detectedBalanceVes ?: state.simBankrollVes,
+                        detectedMultiplier = computeCurrentOdds().rtpAdjustedMultiplier,
+                        confidence = if (visionReport.usedGemini) 0.88 else 0.72,
+                        ocrAbsError = null,
+                        warningsJson = warnings,
+                        capturedAt = repository.nowIso(),
+                    ),
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    fsmState = if (visionReport.usedGemini) TelemetryState.IDLE else TelemetryState.DEGRADED_OFFLINE,
+                    isAnalyzingVision = false,
+                    lastGeminiVision = visionReport,
+                    queueSnapshot = postSnap,
+                    lastFrameMessage = visionReport.clearSummary,
+                )
+            }
         }
     }
 
@@ -280,62 +422,15 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun captureAndAnalyzeFrame() {
         val state = _uiState.value
-        if (state.fsmState == TelemetryState.LOCKED_STOP_LOSS) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(fsmState = TelemetryState.CAPTURING) }
-            val (hashHex, luma) = state.selectedBitmap?.let {
-                VisionRoiEngine.computeDHashFromBitmap(it)
-            } ?: run {
-                val synthetic = IntArray(72) { idx ->
-                    ((idx * 17 + (System.currentTimeMillis() % 19).toInt() * 3) % 256)
-                }
-                VisionRoiEngine.computeDHash64(synthetic).toString(16).padStart(16, '0') to synthetic.average()
-            }
-            frameQueue.push(hashHex)
-            val snap = frameQueue.snapshot()
-            val popped = frameQueue.pop() ?: hashHex
-            val postSnap = frameQueue.snapshot()
-            _uiState.update { it.copy(fsmState = TelemetryState.ANALYZING, queueSnapshot = snap) }
-
-            val prev = state.lastDhashHex
-            val delta = if (prev != null) VisionRoiEngine.hammingDistance(prev, popped) else 64
-            val skipped = prev != null && delta <= state.dhashThreshold
-            val detectedState = if (skipped) "DUPLICATE_FRAME_SKIPPED" else "FRAME_READY_FOR_AUDIT"
-            val warnings = JSONArray()
-                .put("Parser perceptual local activo (zero-permission Photo Picker).")
-                .put("RNG lado servidor (RTP 99.00%). Sin predictores deterministas.")
-                .toString()
-
-            val sessionId = state.selectedSessionId
-            if (sessionId != null) {
-                repository.recordFrameDetection(
-                    FrameDetectionEntity(
-                        id = UUID.randomUUID().toString(),
-                        sessionId = sessionId,
-                        dhashHex = popped,
-                        hammingDelta = delta,
-                        skippedDuplicate = skipped,
-                        parserSource = "local_rust",
-                        detectedState = detectedState,
-                        detectedBalance = state.simBankrollVes,
-                        detectedMultiplier = computeCurrentOdds().rtpAdjustedMultiplier,
-                        confidence = if (state.selectedBitmap != null) 0.78 else 0.62,
-                        ocrAbsError = null,
-                        warningsJson = warnings,
-                        capturedAt = repository.nowIso(),
-                    ),
-                )
-            }
-
-            _uiState.update {
-                it.copy(
-                    fsmState = TelemetryState.IDLE,
-                    lastDhashHex = popped,
-                    lastMeanLuma = luma,
-                    queueSnapshot = postSnap,
-                    lastFrameMessage = "$detectedState · dHash=${popped.take(10)}… · ΔHamming=$delta · Luma=${String.format("%.1f", luma)}",
-                )
-            }
+        val existing = state.selectedBitmap
+        if (existing != null) {
+            analyzeCapturedBitmap(existing)
+            return
+        }
+        _uiState.update {
+            it.copy(
+                lastFrameMessage = "Primero abre el juego arriba o sube una captura con el botón «Subir captura».",
+            )
         }
     }
 
@@ -462,16 +557,21 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     fun testGeminiConnection() {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, fsmState = TelemetryState.ANALYZING) }
-            val result = repository.testGeminiViaRustProxy(_uiState.value.vaultConfig, _uiState.value.selectedSessionId)
+            val cfg = _uiState.value.vaultConfig
+            val result = if (cfg.useDirectGeminiWhenKeyPresent && cfg.geminiKeyMaskedInput.isNotBlank()) {
+                repository.testGeminiDirect(cfg, _uiState.value.selectedSessionId)
+            } else {
+                repository.testGeminiViaRustProxy(cfg, _uiState.value.selectedSessionId)
+            }
             _uiState.update {
                 it.copy(
                     isBusy = false,
                     lastGeminiProbe = result,
                     fsmState = if (result.connected) TelemetryState.IDLE else TelemetryState.DEGRADED_OFFLINE,
                     vaultStatusMessage = if (result.connected) {
-                        "Gemini conectado vía proxy Rust (${result.latencyMs}ms)."
+                        "¡Listo! Conectado a ${result.modelUsed} en ${result.latencyMs} ms."
                     } else {
-                        "Fallback local activo: ${result.warnings.firstOrNull().orEmpty()}"
+                        "Modo sin IA activo: ${result.warnings.firstOrNull().orEmpty()}"
                     },
                 )
             }

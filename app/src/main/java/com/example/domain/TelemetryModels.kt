@@ -1,37 +1,53 @@
 package com.example.domain
 
-enum class TelemetryState(val label: String) {
-    IDLE("IDLE"),
-    CALIBRATING("CALIBRATING"),
-    CAPTURING("CAPTURING"),
-    ANALYZING("ANALYZING"),
-    DEGRADED_OFFLINE("DEGRADED_OFFLINE"),
-    LOCKED_STOP_LOSS("LOCKED_STOP_LOSS"),
+enum class TelemetryState(val label: String, val simpleLabel: String) {
+    IDLE("IDLE", "Listo"),
+    CALIBRATING("CALIBRATING", "Ajustando zonas"),
+    CAPTURING("CAPTURING", "Capturando pantalla"),
+    ANALYZING("ANALYZING", "Analizando"),
+    DEGRADED_OFFLINE("DEGRADED_OFFLINE", "Modo sin IA"),
+    LOCKED_STOP_LOSS("LOCKED_STOP_LOSS", "Límite alcanzado"),
 }
 
-enum class BoardSize(val apiName: String, val label: String, val portalsPerRow: Int, val maxRows: Int) {
-    SMALL("small", "Pequeño (6)", 6, 6),
-    LARGE("large", "Grande (10)", 10, 10),
+/**
+ * Oficial Teleport board sizes verified from in-game rules and screenshots:
+ * - SMALL: base 6 portals (1 malo: 1.18x–8.05x, 2 malos: 1.48x–127.31x)
+ * - LARGE: 13-row stepped pyramid from 20 portals at row 1 down to 8 portals at row 13
+ */
+enum class BoardSize(
+    val apiName: String,
+    val label: String,
+    val portalsPerRow: Int,
+    val maxRows: Int,
+) {
+    SMALL("small", "Pequeño", 6, 12),
+    LARGE("large", "Grande (20→8)", 20, 13);
+
+    fun portalsAtRow(rowOneBased: Int): Int = when (this) {
+        SMALL -> 6
+        LARGE -> (20 - (rowOneBased.coerceIn(1, 13) - 1)).coerceAtLeast(8)
+    }
 }
 
 enum class RoundOutcome(val apiName: String, val label: String) {
-    WIN("WIN", "WIN"),
-    CASHOUT("CASHOUT", "CASHOUT"),
-    LOSS("LOSS", "LOSS"),
+    WIN("WIN", "Gané"),
+    CASHOUT("CASHOUT", "Cobré"),
+    LOSS("LOSS", "Perdí"),
 }
 
 enum class AppTab(val route: String, val label: String) {
-    LIVE("live", "Live"),
+    LIVE("live", "Jugar"),
     TELEMETRY("telemetry", "Historial"),
-    RISK("risk", "Riesgo"),
-    CONTRACTS("contracts", "Secolai"),
-    VAULT("vault", "Vault"),
+    RISK("risk", "Guía"),
+    CONTRACTS("contracts", "Reglas"),
+    VAULT("vault", "IA"),
 }
 
 data class ImpliedOdds(
     val boardSize: BoardSize,
     val badPortals: Int,
     val step: Int,
+    val portalsOnRow: Int,
     val survivalProbPerStep: Double,
     val cumulativeSurvivalProb: Double,
     val fairMultiplier: Double,
@@ -110,10 +126,44 @@ data class GeminiProbeResult(
     val latencyMs: Long,
 )
 
+data class VisualPortalPoint(
+    val rowNorm: Float,
+    val colNorm: Float,
+    val isBadPortal: Boolean,
+)
+
+data class VisualPortalScan(
+    val badPortalsDetected: Int,
+    val safePortalsDetected: Int,
+    val dominantBoardHint: String,
+    val sampleHashHex: String,
+    val hammingDeltaFromPrev: Int,
+    val isSameScreen: Boolean,
+    val detectedPoints: List<VisualPortalPoint>,
+    /** 5x5 coarse zone counts of where red/bad portals appeared in this captured screen */
+    val badZoneCounts5x5: List<Int>,
+    val simpleSummary: String,
+)
+
+data class GeminiVisionReport(
+    val usedGemini: Boolean,
+    val modelUsed: String,
+    val detectedBalanceVes: Double?,
+    val detectedBetVes: Double?,
+    val detectedBadPortals: Int?,
+    val detectedBoard: String,
+    val clearSummary: String,
+    val observedPatterns: List<String>,
+    val carefulAdvice: String,
+    val rngReminder: String,
+    val latencyMs: Long,
+)
+
 data class VaultSessionConfig(
     val backendBaseUrl: String = "http://10.0.2.2:8080",
     val geminiModel: String = "gemini-2.5-flash",
     val geminiKeyMaskedInput: String = "",
+    val useDirectGeminiWhenKeyPresent: Boolean = true,
     val webhookUrl: String = "",
     val hmacSecretMaskedInput: String = "",
     val whatsappTokenMaskedInput: String = "",

@@ -1,11 +1,11 @@
 <resources>
     <string name="app_name">Teleport Telemetry</string>
-    <string name="rng_warning_banner">ADVERTENCIA RNG Y RIESGO: Teleport opera con RNG del lado del servidor (RTP declarado 99.00%). No existen predictores deterministas ni señales garantizadas. Riesgo real de pérdida financiera.</string>
-    <string name="tab_browser_live">Live</string>
+    <string name="rng_warning_banner">Aviso importante: Teleport decide cada ronda al azar en su servidor (retorno 99%). Ninguna app ni IA puede asegurar el siguiente portal. Usa los datos solo para llevar control de tu juego y límites.</string>
+    <string name="tab_browser_live">Jugar</string>
     <string name="tab_telemetry">Historial</string>
-    <string name="tab_risk">Riesgo</string>
-    <string name="tab_contracts">Secolai</string>
-    <string name="tab_vault">Vault</string>
-    <string name="btn_capture_analyze">Capturar / Analizar</string>
-    <string name="btn_calibrate_rois">Calibrar ROIs</string>
+    <string name="tab_risk">Guía</string>
+    <string name="tab_contracts">Reglas</string>
+    <string name="tab_vault">IA</string>
+    <string name="btn_capture_analyze">Capturar y Analizar</string>
+    <string name="btn_calibrate_rois">Ajustar zonas</string>
 </resources>
