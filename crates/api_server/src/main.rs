@@ -12,8 +12,10 @@ use axum::{Json, Router};
 use chrono::Utc;
 use connectors::{mask_secret, GeminiClient, VisionAuditPort, WebhookDispatcher, WhatsAppClient};
 use core_telemetry::{
-    academy_modules, compute_implied_odds, evaluate_bounded_kelly, run_monte_carlo_variance_sim,
-    BoardSize, MonteCarloRequest, RiskBounds, RoundOutcome, TELEPORT_DECLARED_RTP,
+    academy_modules, compute_implied_odds, compute_session_stats, evaluate_behavioral_intent,
+    evaluate_bounded_kelly, infer_live_phase, learn_from_observation, run_monte_carlo_variance_sim,
+    AgentAnalyzeRequest, AgentAnalyzeResponse, BoardSize, MonteCarloRequest, RiskBounds,
+    RoundOutcome, SignalSeverity, TELEPORT_DECLARED_RTP,
 };
 use secolai_johnson::secolai_johnson_contracts::{
     create_signed_contract, json_schema as contract_json_schema, validate_contract, Contract,
@@ -190,10 +192,14 @@ async fn main() -> anyhow::Result<()> {
             get(list_session_rounds).post(create_session_round),
         )
         .route("/api/v1/sessions/{id}/stats", get(get_session_stats))
+        .route("/api/v1/sessions/{id}/clear", post(clear_session_history))
         .route("/api/v1/odds", get(get_odds))
         .route("/api/v1/simulation/monte-carlo", post(run_monte_carlo))
         .route("/api/v1/academy/modules", get(get_academy_modules))
         .route("/api/v1/frames/analyze", post(analyze_frame))
+        .route("/api/v1/agent/analyze", post(analyze_agent_realtime))
+        .route("/api/v1/neuro/state", get(get_neuro_state))
+        .route("/api/v1/neuro/reset", post(reset_neuro_state))
         .route("/api/v1/rois", get(list_rois).post(upsert_roi))
         .route(
             "/api/v1/secolai-johnson/contracts",
@@ -705,6 +711,127 @@ async fn export_json(
 ) -> impl IntoResponse {
     match state.repo.export_session_json(&q.session_id).await {
         Ok(Some(payload)) => (StatusCode::OK, Json(payload)),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn analyze_agent_realtime(
+    State(state): State<AppState>,
+    Json(req): Json<AgentAnalyzeRequest>,
+) -> impl IntoResponse {
+    let phase = infer_live_phase(&req);
+    let rounds = match req.session_id.as_deref() {
+        Some(sid) => state.repo.list_rounds(sid).await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let bounds = if let Some(sid) = req.session_id.as_deref() {
+        state
+            .repo
+            .find_session(sid)
+            .await
+            .ok()
+            .flatten()
+            .map(|s| RiskBounds {
+                rtp_declared: s.rtp_declared,
+                stop_loss_ves: s.stop_loss_ves,
+                take_profit_ves: s.take_profit_ves,
+                max_exposure_pct: s.max_exposure_pct,
+                kelly_fraction: s.kelly_fraction,
+            })
+            .unwrap_or(RiskBounds {
+                rtp_declared: TELEPORT_DECLARED_RTP,
+                stop_loss_ves: 200.0,
+                take_profit_ves: 300.0,
+                max_exposure_pct: 0.02,
+                kelly_fraction: 0.25,
+            })
+    } else {
+        RiskBounds {
+            rtp_declared: TELEPORT_DECLARED_RTP,
+            stop_loss_ves: 200.0,
+            take_profit_ves: 300.0,
+            max_exposure_pct: 0.02,
+            kelly_fraction: 0.25,
+        }
+    };
+    let stats = compute_session_stats(1000.0, &rounds, &bounds);
+    let behavioral = evaluate_behavioral_intent(&req, phase, &rounds, &stats, &bounds);
+    let current_neuro = match state.repo.get_or_init_neuro_memory().await {
+        Ok(n) => n,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+        }
+    };
+    let next_neuro = learn_from_observation(&current_neuro, &req, rounds.len() as u32, &behavioral);
+    if let Err(e) = state.repo.save_neuro_memory(&next_neuro).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        );
+    }
+    for sig in &behavioral.signals {
+        if sig.severity != SignalSeverity::Calm {
+            let _ = state
+                .repo
+                .insert_agent_signal(req.session_id.as_deref(), sig)
+                .await;
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!(AgentAnalyzeResponse {
+            phase,
+            behavioral,
+            neuro_state: next_neuro,
+        })),
+    )
+}
+
+async fn get_neuro_state(State(state): State<AppState>) -> impl IntoResponse {
+    match state.repo.get_or_init_neuro_memory().await {
+        Ok(neuro) => {
+            let signals = state.repo.list_agent_signals(20).await.unwrap_or_default();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "neuro_state": neuro, "recent_signals": signals })),
+            )
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn reset_neuro_state(State(state): State<AppState>) -> impl IntoResponse {
+    match state.repo.reset_neuro_memory().await {
+        Ok(fresh) => (StatusCode::OK, Json(serde_json::json!(fresh))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn clear_session_history(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> impl IntoResponse {
+    match state.repo.clear_session_history(&session_id).await {
+        Ok(Some(restored)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "cleared": true, "restored_bankroll": restored })),
+        ),
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "session not found" })),

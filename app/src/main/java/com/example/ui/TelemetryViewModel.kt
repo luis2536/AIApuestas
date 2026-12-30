@@ -17,17 +17,23 @@ import com.example.domain.BoardSize
 import com.example.domain.ContractValidationResult
 import com.example.domain.DropOldestFrameQueue
 import com.example.domain.FrameQueueSnapshot
+import com.example.data.local.AgentSignalEntity
 import com.example.domain.GeminiProbeResult
 import com.example.domain.GeminiVisionReport
 import com.example.domain.ImpliedOdds
 import com.example.domain.KellyEvaluation
+import com.example.domain.LiveAgentPhase
 import com.example.domain.MonteCarloResult
 import com.example.domain.MonteCarloSimulator
+import com.example.domain.NeuroAdaptiveEngine
+import com.example.domain.NeuroAdaptiveSnapshot
 import com.example.domain.PortalColorScanner
+import com.example.domain.RealTimeAgentSignal
 import com.example.domain.RiskBounds
 import com.example.domain.RoundOutcome
 import com.example.domain.SecolaiJohnsonEngine
 import com.example.domain.SessionStats
+import com.example.domain.SignalSeverity
 import com.example.domain.TelemetryMath
 import com.example.domain.TelemetryState
 import com.example.domain.VaultSessionConfig
@@ -63,7 +69,7 @@ data class TelemetryUiState(
     val dhashThreshold: Int = 6,
     val lastDhashHex: String? = null,
     val lastMeanLuma: Double? = null,
-    val lastFrameMessage: String = "Abre Google o tu juego arriba, juega y toca «Capturar y Analizar» cuando quieras revisar una pantalla.",
+    val lastFrameMessage: String = "Abre Google o tu juego arriba, activa «Vigilar en vivo» o toca «Capturar y Analizar».",
     val selectedBitmap: Bitmap? = null,
     val selectedRoiKey: String = "saldo_ves",
     val queueSnapshot: FrameQueueSnapshot = FrameQueueSnapshot(0, 8, 0),
@@ -73,6 +79,10 @@ data class TelemetryUiState(
     val capturesAnalyzedCount: Int = 0,
     val showOverlayOnPreview: Boolean = true,
     val isAnalyzingVision: Boolean = false,
+    val isLiveAgentWatching: Boolean = false,
+    val liveAgentPhase: LiveAgentPhase = LiveAgentPhase.STANDBY,
+    val liveAgentSignals: List<RealTimeAgentSignal> = emptyList(),
+    val liveFramesWatched: Int = 0,
     val lastValidation: ContractValidationResult? = null,
     val lastGeminiProbe: GeminiProbeResult? = null,
     val vaultConfig: VaultSessionConfig = VaultSessionConfig(),
@@ -105,6 +115,15 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     val deliveries: StateFlow<List<ConnectorDeliveryEntity>> = repository.observeDeliveries()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val neuroSnapshot: StateFlow<NeuroAdaptiveSnapshot> = repository.observeNeuroSnapshot()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NeuroAdaptiveSnapshot())
+
+    val storedAgentSignals: StateFlow<List<AgentSignalEntity>> = repository.observeAgentSignals()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val captureTimestampsMs = ArrayDeque<Long>(20)
+    private var lastAutoGeminiAtMs: Long = 0L
 
     private val activeSessionId = MutableStateFlow<String?>(null)
 
@@ -174,6 +193,65 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 capturesAnalyzedCount = 0,
                 lastFrameMessage = "Mapa de capturas reiniciado. Toma una nueva captura para empezar a comparar.",
             )
+        }
+    }
+
+    fun toggleLiveAgentWatching() {
+        val next = !_uiState.value.isLiveAgentWatching
+        _uiState.update {
+            it.copy(
+                isLiveAgentWatching = next,
+                liveAgentPhase = if (next) LiveAgentPhase.WATCHING else LiveAgentPhase.STANDBY,
+                lastFrameMessage = if (next) {
+                    "Agente en vivo activado: observando la pantalla cada 2 segundos para detectar portales e intenciones."
+                } else {
+                    "Agente en vivo pausado. Puedes seguir usando «Capturar y Analizar» cuando quieras."
+                },
+            )
+        }
+    }
+
+    fun clearCurrentSessionHistory() {
+        val sessionId = _uiState.value.selectedSessionId ?: return
+        viewModelScope.launch {
+            val restoredBank = repository.clearSessionHistory(sessionId)
+            val currentNeuro = repository.getCurrentNeuroSnapshot()
+            val refreshed = currentNeuro.copy(
+                roundsLearned = 0,
+                tiltRiskScore = 10,
+                calmnessLabel = "Calma (10/100) · Historial limpio",
+                updatedAt = repository.nowIso(),
+            )
+            repository.saveNeuroSnapshot(refreshed)
+            _uiState.update {
+                it.copy(
+                    simBankrollVes = restoredBank,
+                    fsmState = TelemetryState.IDLE,
+                    badPortalHeatmap5x5 = List(25) { 0 },
+                    capturesAnalyzedCount = 0,
+                    liveFramesWatched = 0,
+                    lastPortalScan = null,
+                    lastGeminiVision = null,
+                    liveAgentSignals = emptyList(),
+                    lastDhashHex = null,
+                    historyStatusMessage = "Historial borrado y saldo de sesión restaurado (${String.format("%.2f", restoredBank)} VES).",
+                )
+            }
+        }
+    }
+
+    fun resetNeuroDatabase() {
+        viewModelScope.launch {
+            repository.resetNeuroLearning()
+            captureTimestampsMs.clear()
+            _uiState.update {
+                it.copy(
+                    badPortalHeatmap5x5 = List(25) { 0 },
+                    capturesAnalyzedCount = 0,
+                    liveAgentSignals = emptyList(),
+                    historyStatusMessage = "Base Neuro-IA reiniciada a Nivel 1 (memoria limpia).",
+                )
+            }
         }
     }
 
@@ -261,14 +339,38 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 TelemetryState.IDLE
             }
             repository.recordRound(round, after, nextFsm.label)
+            val updatedRounds = existing + round
+            val statsNow = sessionStats.value
+            val behavioral = NeuroAdaptiveEngine.evaluateBehavioralSignals(
+                scan = state.lastPortalScan,
+                phase = state.liveAgentPhase,
+                rounds = updatedRounds,
+                stats = statsNow,
+                bounds = state.riskBounds,
+                recentCaptureTimestampsMs = captureTimestampsMs.toList(),
+                targetStep = state.targetStep,
+                boardSize = state.boardSize,
+            )
+            val updatedNeuro = NeuroAdaptiveEngine.learnFromObservation(
+                current = repository.getCurrentNeuroSnapshot(),
+                scan = null,
+                rounds = updatedRounds,
+                behavioral = behavioral,
+                updatedAtIso = repository.nowIso(),
+            )
+            repository.saveNeuroSnapshot(updatedNeuro)
+            behavioral.signals.firstOrNull { it.severity != SignalSeverity.CALM }?.let { sig ->
+                repository.recordAgentSignal(sessionId, sig)
+            }
             _uiState.update {
                 it.copy(
                     simBankrollVes = after,
                     fsmState = nextFsm,
+                    liveAgentSignals = behavioral.signals,
                     historyStatusMessage = if (nextFsm == TelemetryState.LOCKED_STOP_LOSS) {
                         "Llegaste a tu límite de pérdida. La app se bloqueó para ayudarte a parar."
                     } else {
-                        "Ronda #${round.roundIndex} guardada (${String.format("%+.2f", netPnl)} VES)."
+                        "Ronda #${round.roundIndex} guardada (${String.format("%+.2f", netPnl)} VES) · Neuro ${updatedNeuro.levelTitle}."
                     },
                 )
             }
@@ -284,6 +386,109 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun processLiveWatcherBitmap(bitmap: Bitmap) {
+        val state = _uiState.value
+        if (!state.isLiveAgentWatching || state.isAnalyzingVision || state.fsmState == TelemetryState.LOCKED_STOP_LOSS) {
+            return
+        }
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val localScan = PortalColorScanner.scanBitmap(
+                bitmap = bitmap,
+                previousHashHex = state.lastDhashHex,
+                duplicateThreshold = state.dhashThreshold,
+            )
+            val (_, luma) = VisionRoiEngine.computeDHashFromBitmap(bitmap)
+            val phase = NeuroAdaptiveEngine.inferPhase(localScan)
+
+            if (!localScan.isSameScreen) {
+                captureTimestampsMs.addLast(nowMs)
+                while (captureTimestampsMs.size > 20) captureTimestampsMs.removeFirst()
+            }
+
+            val updatedHeatmap = if (localScan.isSameScreen) {
+                state.badPortalHeatmap5x5
+            } else {
+                state.badPortalHeatmap5x5.mapIndexed { idx, old ->
+                    old + (localScan.badZoneCounts5x5.getOrNull(idx) ?: 0)
+                }
+            }
+            val updatedCount = if (localScan.isSameScreen) state.capturesAnalyzedCount else state.capturesAnalyzedCount + 1
+
+            val currentRounds = rounds.value
+            val behavioral = NeuroAdaptiveEngine.evaluateBehavioralSignals(
+                scan = localScan,
+                phase = phase,
+                rounds = currentRounds,
+                stats = sessionStats.value,
+                bounds = state.riskBounds,
+                recentCaptureTimestampsMs = captureTimestampsMs.toList(),
+                targetStep = state.targetStep,
+                boardSize = state.boardSize,
+                nowMs = nowMs,
+            )
+            val updatedNeuro = NeuroAdaptiveEngine.learnFromObservation(
+                current = repository.getCurrentNeuroSnapshot(),
+                scan = localScan,
+                rounds = currentRounds,
+                behavioral = behavioral,
+                updatedAtIso = repository.nowIso(),
+            )
+            if (!localScan.isSameScreen) {
+                repository.saveNeuroSnapshot(updatedNeuro)
+                behavioral.signals.firstOrNull { it.severity != SignalSeverity.CALM }?.let { sig ->
+                    repository.recordAgentSignal(state.selectedSessionId, sig)
+                }
+                state.selectedSessionId?.let { sid ->
+                    repository.recordFrameDetection(
+                        FrameDetectionEntity(
+                            id = UUID.randomUUID().toString(),
+                            sessionId = sid,
+                            dhashHex = localScan.sampleHashHex,
+                            hammingDelta = localScan.hammingDeltaFromPrev,
+                            skippedDuplicate = false,
+                            parserSource = "live_neuro_agent",
+                            detectedState = phase.label,
+                            detectedBalance = state.simBankrollVes,
+                            detectedMultiplier = computeCurrentOdds().rtpAdjustedMultiplier,
+                            confidence = updatedNeuro.visualAccuracyPct / 100.0,
+                            ocrAbsError = null,
+                            warningsJson = JSONArray().put(behavioral.calmnessLabel).toString(),
+                            capturedAt = repository.nowIso(),
+                        ),
+                    )
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    selectedBitmap = bitmap,
+                    lastPortalScan = localScan,
+                    lastDhashHex = localScan.sampleHashHex,
+                    lastMeanLuma = luma,
+                    badPortalHeatmap5x5 = updatedHeatmap,
+                    capturesAnalyzedCount = updatedCount,
+                    liveFramesWatched = it.liveFramesWatched + 1,
+                    liveAgentPhase = phase,
+                    liveAgentSignals = behavioral.signals,
+                    lastFrameMessage = if (localScan.isSameScreen) {
+                        "Agente vigilando (${phase.label}) · Pantalla sin cambios · ${behavioral.calmnessLabel}"
+                    } else {
+                        "${phase.label}: ${localScan.simpleSummary}"
+                    },
+                )
+            }
+
+            // If a round just revealed and Gemini key is configured, run vision summary at most once every 12s
+            val hasGeminiKey = state.vaultConfig.geminiKeyMaskedInput.isNotBlank() &&
+                state.vaultConfig.useDirectGeminiWhenKeyPresent
+            if (hasGeminiKey && !localScan.isSameScreen && phase == LiveAgentPhase.ROUND_REVEALED && (nowMs - lastAutoGeminiAtMs) > 12_000L) {
+                lastAutoGeminiAtMs = nowMs
+                analyzeCapturedBitmap(bitmap)
+            }
+        }
+    }
+
     fun analyzeCapturedBitmap(bitmap: Bitmap) {
         val state = _uiState.value
         if (state.fsmState == TelemetryState.LOCKED_STOP_LOSS) {
@@ -291,12 +496,13 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
             _uiState.update {
                 it.copy(
                     selectedBitmap = bitmap,
                     fsmState = TelemetryState.CAPTURING,
                     isAnalyzingVision = true,
-                    lastFrameMessage = "Revisando colores y portales de la captura...",
+                    lastFrameMessage = "Agentes revisando colores, comportamiento e historial...",
                 )
             }
             val localScan = PortalColorScanner.scanBitmap(
@@ -305,6 +511,10 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 duplicateThreshold = state.dhashThreshold,
             )
             val (_, luma) = VisionRoiEngine.computeDHashFromBitmap(bitmap)
+            val phase = NeuroAdaptiveEngine.inferPhase(localScan)
+            captureTimestampsMs.addLast(nowMs)
+            while (captureTimestampsMs.size > 20) captureTimestampsMs.removeFirst()
+
             frameQueue.push(localScan.sampleHashHex)
             val snap = frameQueue.snapshot()
             frameQueue.pop()
@@ -319,6 +529,33 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             }
             val updatedCount = if (localScan.isSameScreen) state.capturesAnalyzedCount else state.capturesAnalyzedCount + 1
 
+            val currentRounds = rounds.value
+            val stats = sessionStats.value
+            val behavioral = NeuroAdaptiveEngine.evaluateBehavioralSignals(
+                scan = localScan,
+                phase = phase,
+                rounds = currentRounds,
+                stats = stats,
+                bounds = state.riskBounds,
+                recentCaptureTimestampsMs = captureTimestampsMs.toList(),
+                targetStep = state.targetStep,
+                boardSize = state.boardSize,
+                nowMs = nowMs,
+            )
+            val updatedNeuro = NeuroAdaptiveEngine.learnFromObservation(
+                current = repository.getCurrentNeuroSnapshot(),
+                scan = localScan,
+                rounds = currentRounds,
+                behavioral = behavioral,
+                updatedAtIso = repository.nowIso(),
+            )
+            repository.saveNeuroSnapshot(updatedNeuro)
+            behavioral.signals.forEach { sig ->
+                if (sig.severity != SignalSeverity.CALM) {
+                    repository.recordAgentSignal(state.selectedSessionId, sig)
+                }
+            }
+
             _uiState.update {
                 it.copy(
                     fsmState = TelemetryState.ANALYZING,
@@ -327,15 +564,19 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                     lastMeanLuma = luma,
                     badPortalHeatmap5x5 = updatedHeatmap,
                     capturesAnalyzedCount = updatedCount,
+                    liveAgentPhase = phase,
+                    liveAgentSignals = behavioral.signals,
                     queueSnapshot = snap,
                 )
             }
 
-            val stats = sessionStats.value
-            val historySummary = if (stats.totalRounds > 0) {
-                "Llevas ${stats.totalRounds} rondas guardadas (${stats.wins} ganadas, ${stats.losses} perdidas, saldo ${String.format("%.2f", stats.netPnlVes)} VES de diferencia)."
-            } else {
-                "Todavía no hay rondas guardadas manualmente en esta sesión. Capturas comparadas: $updatedCount."
+            val historySummary = buildString {
+                if (stats.totalRounds > 0) {
+                    append("Llevas ${stats.totalRounds} rondas guardadas (${stats.wins} ganadas, ${stats.losses} perdidas, saldo ${String.format("%.2f", stats.netPnlVes)} VES). ")
+                } else {
+                    append("Aún no hay rondas manuales; capturas comparadas: $updatedCount. ")
+                }
+                append("Neuro-IA ${updatedNeuro.levelTitle} · Intención: ${behavioral.dominantIntent.label} · ${behavioral.calmnessLabel}.")
             }
 
             val visionReport = repository.analyzeBitmapWithGemini(
@@ -361,10 +602,10 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                         hammingDelta = localScan.hammingDeltaFromPrev,
                         skippedDuplicate = localScan.isSameScreen,
                         parserSource = if (visionReport.usedGemini) "gemini_vision" else "local_rust",
-                        detectedState = if (localScan.isSameScreen) "MISMA_PANTALLA" else "CAPTURA_ANALIZADA",
+                        detectedState = phase.label,
                         detectedBalance = visionReport.detectedBalanceVes ?: state.simBankrollVes,
                         detectedMultiplier = computeCurrentOdds().rtpAdjustedMultiplier,
-                        confidence = if (visionReport.usedGemini) 0.88 else 0.72,
+                        confidence = if (visionReport.usedGemini) 0.90 else (updatedNeuro.visualAccuracyPct / 100.0),
                         ocrAbsError = null,
                         warningsJson = warnings,
                         capturedAt = repository.nowIso(),

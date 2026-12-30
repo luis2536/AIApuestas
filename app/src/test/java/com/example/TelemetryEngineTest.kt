@@ -164,4 +164,87 @@ class TelemetryEngineTest {
         assertEquals(25, scan.badZoneCounts5x5.size)
         assertFalse(scan.isSameScreen)
     }
+
+    @Test
+    fun neuroAdaptiveEngineLearnsBayesianZonesAndDetectsIntents() {
+        val bounds = RiskBounds(rtpDeclared = 0.99, stopLossVes = 200.0, takeProfitVes = 300.0, maxExposurePct = 0.02, kellyFraction = 0.25)
+        val rounds = listOf(
+            com.example.data.local.RoundEntity(
+                id = "r1",
+                sessionId = "s1",
+                roundIndex = 1,
+                boardSize = "large",
+                badPortals = 5,
+                stepsCleared = 0,
+                stakeVes = 10.0,
+                observedMultiplier = 0.0,
+                impliedProbability = 0.75,
+                outcome = "LOSS",
+                netPnlVes = -10.0,
+                bankrollAfterVes = 990.0,
+                createdAt = "2026-12-29T00:00:00Z",
+            ),
+            com.example.data.local.RoundEntity(
+                id = "r2",
+                sessionId = "s1",
+                roundIndex = 2,
+                boardSize = "large",
+                badPortals = 5,
+                stepsCleared = 1,
+                stakeVes = 30.0,
+                observedMultiplier = 1.32,
+                impliedProbability = 0.75,
+                outcome = "WIN",
+                netPnlVes = 9.6,
+                bankrollAfterVes = 999.6,
+                createdAt = "2026-12-29T00:00:10Z",
+            ),
+        )
+        val stats = TelemetryMath.computeSessionStats(1000.0, rounds, emptyList(), bounds)
+        val scan = com.example.domain.VisualPortalScan(
+            badPortalsDetected = 5,
+            safePortalsDetected = 1,
+            dominantBoardHint = "large",
+            sampleHashHex = "0123456789abcdef",
+            hammingDeltaFromPrev = 12,
+            isSameScreen = false,
+            detectedPoints = emptyList(),
+            badZoneCounts5x5 = List(25) { 1 },
+            simpleSummary = "5 portales malos y 1 seguro detectados.",
+        )
+        val phase = com.example.domain.NeuroAdaptiveEngine.inferPhase(scan)
+        assertEquals(com.example.domain.LiveAgentPhase.ROUND_REVEALED, phase)
+
+        val nowMs = 1_700_000_000_000L
+        val recentTimestamps = listOf(nowMs - 4000L, nowMs - 2000L, nowMs)
+        val behavioral = com.example.domain.NeuroAdaptiveEngine.evaluateBehavioralSignals(
+            scan = scan,
+            phase = phase,
+            rounds = rounds,
+            stats = stats,
+            bounds = bounds,
+            recentCaptureTimestampsMs = recentTimestamps,
+            targetStep = 1,
+            boardSize = BoardSize.LARGE,
+            nowMs = nowMs,
+        )
+        assertEquals(com.example.domain.PlayerIntent.LOSS_CHASING, behavioral.dominantIntent)
+        assertTrue(behavioral.tiltRiskScore >= 65)
+
+        val updated = com.example.domain.NeuroAdaptiveEngine.learnFromObservation(
+            current = com.example.domain.NeuroAdaptiveSnapshot(),
+            scan = scan,
+            rounds = rounds,
+            behavioral = behavioral,
+            updatedAtIso = "2026-12-29T00:00:15Z",
+        )
+        assertEquals(1, updated.samplesLearned)
+        assertEquals(2, updated.roundsLearned)
+        assertTrue(updated.experiencePoints >= 13)
+        assertTrue(updated.rngUniformityZScore <= 1.96)
+        assertTrue(updated.rngFairnessLabel.contains("normal y parejo"))
+        val clusteredAlphas = MutableList(25) { 1.0 }.apply { this[0] = 35.0 }
+        assertTrue(com.example.domain.NeuroAdaptiveEngine.computeZoneUniformityZ(clusteredAlphas) > 2.8)
+        assertEquals(2 to "Nivel 2 · Observador", com.example.domain.NeuroAdaptiveEngine.levelForXp(20))
+    }
 }

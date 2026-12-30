@@ -206,16 +206,27 @@ object VisionRoiEngine {
         return hash
     }
 
+    private fun ensureReadableBitmap(bitmap: Bitmap): Bitmap {
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        ) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            bitmap
+        }
+    }
+
     fun computeDHashFromBitmap(bitmap: Bitmap): Pair<String, Double> {
+        val safeBmp = ensureReadableBitmap(bitmap)
         val grid = IntArray(72)
         var sum = 0.0
-        val w = max(1, bitmap.width)
-        val h = max(1, bitmap.height)
+        val w = max(1, safeBmp.width)
+        val h = max(1, safeBmp.height)
         for (gy in 0 until 8) {
             val sy = min(h - 1, (gy * h) / 8)
             for (gx in 0 until 9) {
                 val sx = min(w - 1, (gx * w) / 9)
-                val px = bitmap.getPixel(sx, sy)
+                val px = safeBmp.getPixel(sx, sy)
                 val luma = (299 * Color.red(px) + 587 * Color.green(px) + 114 * Color.blue(px)) / 1000
                 grid[gy * 9 + gx] = luma
                 sum += luma
@@ -243,12 +254,19 @@ object PortalColorScanner {
         previousHashHex: String?,
         duplicateThreshold: Int = 6,
     ): VisualPortalScan {
-        val (hashHex, _) = VisionRoiEngine.computeDHashFromBitmap(bitmap)
+        val safeBmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        ) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            bitmap
+        }
+        val (hashHex, _) = VisionRoiEngine.computeDHashFromBitmap(safeBmp)
         val delta = if (previousHashHex != null) VisionRoiEngine.hammingDistance(previousHashHex, hashHex) else 64
         val isSame = previousHashHex != null && delta <= duplicateThreshold
 
-        val w = bitmap.width
-        val h = bitmap.height
+        val w = safeBmp.width
+        val h = safeBmp.height
         val boardTop = (h * 0.16f).toInt().coerceIn(0, h - 1)
         val boardBottom = (h * 0.62f).toInt().coerceIn(boardTop + 1, h)
         val boardLeft = (w * 0.04f).toInt().coerceIn(0, w - 1)
@@ -265,7 +283,7 @@ object PortalColorScanner {
             val y = boardTop + (ry * (boardBottom - boardTop)) / sampleRows
             for (cx in 0 until sampleCols) {
                 val x = boardLeft + (cx * (boardRight - boardLeft)) / sampleCols
-                val px = bitmap.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+                val px = safeBmp.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
                 val r = Color.red(px)
                 val g = Color.green(px)
                 val b = Color.blue(px)

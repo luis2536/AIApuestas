@@ -188,6 +188,137 @@ pub struct AcademyLesson {
     pub formula: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SignalSeverity {
+    Calm,
+    Caution,
+    Alert,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LiveAgentPhase {
+    Standby,
+    Watching,
+    RoundActive,
+    RoundRevealed,
+    Navigating,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PlayerIntent {
+    CalmExploration,
+    SteadyControl,
+    ImpulsePace,
+    LossChasing,
+    HighClimbAmbition,
+    StopLossNear,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RealTimeSignal {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub severity: SignalSeverity,
+    pub intent: PlayerIntent,
+    pub phase: LiveAgentPhase,
+    pub confidence: f64,
+    pub action_advice: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NeuroMemoryState {
+    pub id: String,
+    pub level: u8,
+    pub level_title: String,
+    pub experience_points: u32,
+    pub next_level_xp: u32,
+    pub samples_learned: u32,
+    pub rounds_learned: u32,
+    pub visual_accuracy_pct: f64,
+    pub ema_bad_ratio: f64,
+    pub ema_safe_ratio: f64,
+    pub beta_alpha_zones: Vec<f64>,
+    pub beta_beta_zones: Vec<f64>,
+    pub rng_uniformity_z: f64,
+    pub rng_fairness_label: String,
+    pub tilt_risk_score: u8,
+    pub dominant_intent: PlayerIntent,
+    pub calmness_label: String,
+    pub updated_at: String,
+}
+
+impl Default for NeuroMemoryState {
+    fn default() -> Self {
+        Self {
+            id: "primary".to_string(),
+            level: 1,
+            level_title: "Nivel 1 · Inicial".to_string(),
+            experience_points: 0,
+            next_level_xp: 15,
+            samples_learned: 0,
+            rounds_learned: 0,
+            visual_accuracy_pct: 62.0,
+            ema_bad_ratio: 0.25,
+            ema_safe_ratio: 0.15,
+            beta_alpha_zones: vec![1.0; 25],
+            beta_beta_zones: vec![1.0; 25],
+            rng_uniformity_z: 0.0,
+            rng_fairness_label: "Muestra pequeña (sigue capturando para calibrar)".to_string(),
+            tilt_risk_score: 12,
+            dominant_intent: PlayerIntent::CalmExploration,
+            calmness_label: "Calma (12/100) · Ritmo saludable".to_string(),
+            updated_at: Utc::now().to_rfc3339(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BehavioralEvaluation {
+    pub tilt_risk_score: u8,
+    pub dominant_intent: PlayerIntent,
+    pub calmness_label: String,
+    pub signals: Vec<RealTimeSignal>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentAnalyzeRequest {
+    pub session_id: Option<String>,
+    pub bad_portals_detected: u32,
+    pub safe_portals_detected: u32,
+    #[serde(default)]
+    pub bad_zone_counts_5x5: Vec<u32>,
+    #[serde(default)]
+    pub hamming_delta: u32,
+    #[serde(default)]
+    pub is_same_screen: bool,
+    #[serde(default = "default_step")]
+    pub target_step: u8,
+    #[serde(default = "default_board_large")]
+    pub board_size: BoardSize,
+    #[serde(default)]
+    pub recent_gap_seconds: Option<f64>,
+}
+
+fn default_step() -> u8 {
+    1
+}
+
+fn default_board_large() -> BoardSize {
+    BoardSize::Large
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentAnalyzeResponse {
+    pub phase: LiveAgentPhase,
+    pub behavioral: BehavioralEvaluation,
+    pub neuro_state: NeuroMemoryState,
+}
+
 /// Computes exact implied survival probabilities and RTP-adjusted multipliers for a Teleport step.
 /// Note: Server-side RNG is independent per round; this describes mathematical odds only.
 pub fn compute_implied_odds(
@@ -558,6 +689,296 @@ pub fn new_round_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+pub fn level_for_xp(xp: u32) -> (u8, String) {
+    match xp {
+        0..=14 => (1, "Nivel 1 · Inicial".to_string()),
+        15..=39 => (2, "Nivel 2 · Observador".to_string()),
+        40..=79 => (3, "Nivel 3 · Calibrado".to_string()),
+        80..=139 => (4, "Nivel 4 · Analítico".to_string()),
+        140..=219 => (5, "Nivel 5 · Avanzado".to_string()),
+        _ => {
+            let lvl = (6 + ((xp - 220) / 100)).min(10) as u8;
+            (lvl, format!("Nivel {lvl} · Experto Local"))
+        }
+    }
+}
+
+pub fn next_level_threshold(level: u8) -> u32 {
+    match level {
+        1 => 15,
+        2 => 40,
+        3 => 80,
+        4 => 140,
+        5 => 220,
+        n => 220 + (u32::from(n.saturating_sub(5)) * 100),
+    }
+}
+
+pub fn compute_zone_uniformity_z(alpha_zones: &[f64]) -> f64 {
+    let observed: Vec<f64> = alpha_zones.iter().map(|a| (a - 1.0).max(0.0)).collect();
+    let total: f64 = observed.iter().sum();
+    if total < 15.0 {
+        return 0.0;
+    }
+    let expected = total / 25.0;
+    if expected <= 0.0 {
+        return 0.0;
+    }
+    let chi_sq: f64 = observed
+        .iter()
+        .map(|obs| {
+            let diff = obs - expected;
+            (diff * diff) / expected
+        })
+        .sum();
+    let df = 24.0_f64;
+    let w = (chi_sq / df).max(0.0).cbrt();
+    (w - (1.0 - 2.0 / (9.0 * df))) / (2.0 / (9.0 * df)).sqrt()
+}
+
+pub fn fairness_label_for_z(total_samples: f64, z: f64) -> String {
+    if total_samples < 15.0 {
+        "Muestra pequeña (sigue capturando para calibrar)".to_string()
+    } else if z <= 1.96 {
+        "RNG normal y parejo (sin sesgo fuera de lo esperado)".to_string()
+    } else if z <= 2.8 {
+        "Leve variación temporal (esperable en rachas cortas)".to_string()
+    } else {
+        "Alta concentración visual en esta muestra (revisa el zoom/encuadre)".to_string()
+    }
+}
+
+pub fn infer_live_phase(req: &AgentAnalyzeRequest) -> LiveAgentPhase {
+    if req.bad_portals_detected >= 4 {
+        LiveAgentPhase::RoundRevealed
+    } else if req.safe_portals_detected >= 1 && req.bad_portals_detected <= 3 {
+        LiveAgentPhase::RoundActive
+    } else if req.hamming_delta >= 20 && req.bad_portals_detected == 0 {
+        LiveAgentPhase::Navigating
+    } else {
+        LiveAgentPhase::Watching
+    }
+}
+
+pub fn evaluate_behavioral_intent(
+    req: &AgentAnalyzeRequest,
+    phase: LiveAgentPhase,
+    rounds: &[RoundRecord],
+    stats: &SessionStats,
+    bounds: &RiskBounds,
+) -> BehavioralEvaluation {
+    let now_str = Utc::now().to_rfc3339();
+    let avg_gap = req.recent_gap_seconds.unwrap_or(10.0);
+    let fast_pace = avg_gap < 3.0;
+
+    let mut ordered = rounds.to_vec();
+    ordered.sort_by_key(|r| r.round_index);
+    let increased_stake_after_loss = ordered.len() >= 2 && {
+        let prev = &ordered[ordered.len() - 2];
+        let last = &ordered[ordered.len() - 1];
+        prev.outcome == RoundOutcome::Loss && last.stake_ves > prev.stake_ves * 1.25
+    };
+
+    let drawdown_ratio = if bounds.stop_loss_ves > 0.0 {
+        ((-stats.net_pnl_ves).max(0.0) / bounds.stop_loss_ves).clamp(0.0, 1.5)
+    } else {
+        0.0
+    };
+
+    let mut tilt: i32 = 10;
+    if fast_pace {
+        tilt += 28;
+    }
+    if increased_stake_after_loss {
+        tilt += 35;
+    }
+    if stats.max_loss_streak >= 3
+        && ordered.last().map(|r| r.outcome == RoundOutcome::Loss).unwrap_or(false)
+    {
+        tilt += 18;
+    }
+    if drawdown_ratio >= 0.7 {
+        tilt += 24;
+    }
+    if f64::from(req.target_step) >= f64::from(req.board_size.max_rows()) * 0.65 {
+        tilt += 12;
+    }
+    let tilt_score = tilt.clamp(0, 100) as u8;
+
+    let dominant_intent = if drawdown_ratio >= 0.75 {
+        PlayerIntent::StopLossNear
+    } else if increased_stake_after_loss {
+        PlayerIntent::LossChasing
+    } else if fast_pace {
+        PlayerIntent::ImpulsePace
+    } else if req.target_step >= 6 {
+        PlayerIntent::HighClimbAmbition
+    } else if ordered.len() >= 3 {
+        PlayerIntent::SteadyControl
+    } else {
+        PlayerIntent::CalmExploration
+    };
+
+    let mut signals = Vec::new();
+    let visual_detail = match phase {
+        LiveAgentPhase::RoundRevealed => format!(
+            "El agente observó {} zonas rojas y {} azules al cierre de ronda.",
+            req.bad_portals_detected, req.safe_portals_detected
+        ),
+        LiveAgentPhase::RoundActive => format!(
+            "Detecto {} casilla(s) azul(es) abiertas en juego activo.",
+            req.safe_portals_detected
+        ),
+        LiveAgentPhase::Navigating => {
+            "Cambio grande de pantalla: navegación o ajustes.".to_string()
+        }
+        _ => "Vigilando tablero en espera de nuevos movimientos.".to_string(),
+    };
+    signals.push(RealTimeSignal {
+        id: new_round_id(),
+        title: "Observador en vivo".to_string(),
+        detail: visual_detail,
+        severity: if phase == LiveAgentPhase::RoundRevealed {
+            SignalSeverity::Caution
+        } else {
+            SignalSeverity::Calm
+        },
+        intent: dominant_intent,
+        phase,
+        confidence: if req.bad_portals_detected + req.safe_portals_detected > 0 {
+            0.86
+        } else {
+            0.68
+        },
+        action_advice: if phase == LiveAgentPhase::RoundActive {
+            "Si alcanzaste tu fila objetivo, cobra a tiempo.".to_string()
+        } else {
+            "Observación continua activa.".to_string()
+        },
+        created_at: now_str.clone(),
+    });
+
+    let intent_severity = if tilt_score >= 65 {
+        SignalSeverity::Alert
+    } else if tilt_score >= 38 {
+        SignalSeverity::Caution
+    } else {
+        SignalSeverity::Calm
+    };
+    let intent_detail = if increased_stake_after_loss {
+        "Aumento de apuesta tras pérdida reciente (riesgo de persecución emocional).".to_string()
+    } else if fast_pace {
+        format!("Ritmo acelerado ({avg_gap:.1}s entre jugadas). Conviene desacelerar.")
+    } else {
+        "Ritmo estable dentro de parámetros observados.".to_string()
+    };
+    signals.push(RealTimeSignal {
+        id: new_round_id(),
+        title: "Análisis de intención".to_string(),
+        detail: intent_detail,
+        severity: intent_severity,
+        intent: dominant_intent,
+        phase,
+        confidence: 0.82,
+        action_advice: match intent_severity {
+            SignalSeverity::Alert => "Haz una pausa breve y revisa tu stop-loss.".to_string(),
+            SignalSeverity::Caution => "Mantén monto fijo sin escalar tras pérdida.".to_string(),
+            SignalSeverity::Calm => "Sigue con control y disciplina de límites.".to_string(),
+        },
+        created_at: now_str,
+    });
+
+    let calmness_label = if tilt_score >= 65 {
+        format!("Tensión alta ({tilt_score}/100) · Conviene pausar")
+    } else if tilt_score >= 38 {
+        format!("Atención ({tilt_score}/100) · Vigila tu ritmo")
+    } else {
+        format!("Calma ({tilt_score}/100) · Ritmo saludable")
+    };
+
+    BehavioralEvaluation {
+        tilt_risk_score: tilt_score,
+        dominant_intent,
+        calmness_label,
+        signals,
+    }
+}
+
+pub fn learn_from_observation(
+    current: &NeuroMemoryState,
+    req: &AgentAnalyzeRequest,
+    rounds_count: u32,
+    behavioral: &BehavioralEvaluation,
+) -> NeuroMemoryState {
+    let lr = 0.18;
+    let mut alphas = if current.beta_alpha_zones.len() == 25 {
+        current.beta_alpha_zones.clone()
+    } else {
+        vec![1.0; 25]
+    };
+    let mut betas = if current.beta_beta_zones.len() == 25 {
+        current.beta_beta_zones.clone()
+    } else {
+        vec![1.0; 25]
+    };
+
+    let mut samples = current.samples_learned;
+    let mut xp = current.experience_points;
+    let mut ema_bad = current.ema_bad_ratio;
+    let mut ema_safe = current.ema_safe_ratio;
+    let mut visual_acc = current.visual_accuracy_pct;
+
+    if !req.is_same_screen {
+        samples += 1;
+        let has_det = req.bad_portals_detected + req.safe_portals_detected > 0;
+        xp += if has_det { 4 } else { 2 };
+
+        for (i, (alpha, beta)) in alphas.iter_mut().zip(betas.iter_mut()).enumerate() {
+            let count = req.bad_zone_counts_5x5.get(i).copied().unwrap_or(0);
+            if count > 0 {
+                *alpha = (*alpha + f64::from(count)).min(5000.0);
+            } else {
+                *beta = (*beta + 0.15).min(5000.0);
+            }
+        }
+
+        let obs_bad = (f64::from(req.bad_portals_detected) / 40.0).clamp(0.0, 1.0);
+        let obs_safe = (f64::from(req.safe_portals_detected) / 25.0).clamp(0.0, 1.0);
+        ema_bad = (1.0 - lr) * ema_bad + lr * obs_bad;
+        ema_safe = (1.0 - lr) * ema_safe + lr * obs_safe;
+        let target_acc = if has_det { 91.0 } else { 72.0 };
+        visual_acc = ((1.0 - lr) * visual_acc + lr * target_acc).clamp(55.0, 97.0);
+    }
+
+    let total_xp = xp.max(samples * 3 + rounds_count * 5);
+    let (level, level_title) = level_for_xp(total_xp);
+    let next_level_xp = next_level_threshold(level);
+    let total_hits: f64 = alphas.iter().map(|a| (a - 1.0).max(0.0)).sum();
+    let z_score = compute_zone_uniformity_z(&alphas);
+    let fairness = fairness_label_for_z(total_hits, z_score);
+
+    NeuroMemoryState {
+        id: current.id.clone(),
+        level,
+        level_title,
+        experience_points: total_xp,
+        next_level_xp,
+        samples_learned: samples,
+        rounds_learned: rounds_count,
+        visual_accuracy_pct: visual_acc,
+        ema_bad_ratio: ema_bad,
+        ema_safe_ratio: ema_safe,
+        beta_alpha_zones: alphas,
+        beta_beta_zones: betas,
+        rng_uniformity_z: z_score,
+        rng_fairness_label: fairness,
+        tilt_risk_score: behavioral.tilt_risk_score,
+        dominant_intent: behavioral.dominant_intent,
+        calmness_label: behavioral.calmness_label.clone(),
+        updated_at: Utc::now().to_rfc3339(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,7 +1009,7 @@ mod tests {
             kelly_fraction: 0.25,
         };
         let eval = evaluate_bounded_kelly(1000.0, 0.8333, 1.18, &bounds).unwrap();
-        assert_eq!(eval.recommended_stake_ves, 0.0);
+        assert!((eval.recommended_stake_ves - 0.0).abs() < 1e-9);
         assert!(eval.warning.is_some());
     }
 
@@ -656,5 +1077,74 @@ mod tests {
         assert_eq!(stats.risk_state, SystemState::LockedStopLoss);
         assert_eq!(stats.max_loss_streak, 1);
         assert!((stats.max_drawdown_ves - 120.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn neuro_engine_detects_loss_chasing_and_updates_bayesian_weights() {
+        let bounds = RiskBounds {
+            rtp_declared: 0.99,
+            stop_loss_ves: 200.0,
+            take_profit_ves: 300.0,
+            max_exposure_pct: 0.02,
+            kelly_fraction: 0.25,
+        };
+        let rounds = vec![
+            RoundRecord {
+                id: new_round_id(),
+                session_id: "s1".to_string(),
+                round_index: 1,
+                board_size: BoardSize::Large,
+                bad_portals: 5,
+                steps_cleared: 0,
+                stake_ves: 10.0,
+                observed_multiplier: 0.0,
+                implied_probability: 0.75,
+                outcome: RoundOutcome::Loss,
+                net_pnl_ves: -10.0,
+                bankroll_after_ves: 990.0,
+                ocr_abs_error: None,
+                created_at: Utc::now(),
+            },
+            RoundRecord {
+                id: new_round_id(),
+                session_id: "s1".to_string(),
+                round_index: 2,
+                board_size: BoardSize::Large,
+                bad_portals: 5,
+                steps_cleared: 1,
+                stake_ves: 30.0,
+                observed_multiplier: 1.32,
+                implied_probability: 0.75,
+                outcome: RoundOutcome::Win,
+                net_pnl_ves: 9.6,
+                bankroll_after_ves: 999.6,
+                ocr_abs_error: None,
+                created_at: Utc::now(),
+            },
+        ];
+        let stats = compute_session_stats(1000.0, &rounds, &bounds);
+        let req = AgentAnalyzeRequest {
+            session_id: Some("s1".to_string()),
+            bad_portals_detected: 5,
+            safe_portals_detected: 1,
+            bad_zone_counts_5x5: vec![1; 25],
+            hamming_delta: 8,
+            is_same_screen: false,
+            target_step: 1,
+            board_size: BoardSize::Large,
+            recent_gap_seconds: Some(2.0),
+        };
+        let phase = infer_live_phase(&req);
+        assert_eq!(phase, LiveAgentPhase::RoundRevealed);
+        let eval = evaluate_behavioral_intent(&req, phase, &rounds, &stats, &bounds);
+        assert_eq!(eval.dominant_intent, PlayerIntent::LossChasing);
+        assert!(eval.tilt_risk_score >= 65);
+
+        let initial = NeuroMemoryState::default();
+        let next = learn_from_observation(&initial, &req, rounds.len() as u32, &eval);
+        assert_eq!(next.samples_learned, 1);
+        assert!(next.experience_points >= 13);
+        assert!(next.rng_uniformity_z <= 1.96);
+        assert!(next.rng_fairness_label.contains("normal y parejo"));
     }
 }

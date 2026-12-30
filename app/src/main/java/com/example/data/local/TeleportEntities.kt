@@ -107,3 +107,40 @@ data class ConnectorDeliveryEntity(
     @ColumnInfo(name = "error_message") val errorMessage: String?,
     @ColumnInfo(name = "created_at") val createdAt: String,
 )
+
+@Entity(tableName = "neuro_memory")
+data class NeuroMemoryEntity(
+    @PrimaryKey val id: String = "primary",
+    val level: Int,
+    @ColumnInfo(name = "level_title") val levelTitle: String,
+    @ColumnInfo(name = "experience_points") val experiencePoints: Int,
+    @ColumnInfo(name = "next_level_xp") val nextLevelXp: Int,
+    @ColumnInfo(name = "samples_learned") val samplesLearned: Int,
+    @ColumnInfo(name = "rounds_learned") val roundsLearned: Int,
+    @ColumnInfo(name = "visual_accuracy_pct") val visualAccuracyPct: Double,
+    @ColumnInfo(name = "ema_bad_ratio") val emaBadRatio: Double,
+    @ColumnInfo(name = "ema_safe_ratio") val emaSafeRatio: Double,
+    @ColumnInfo(name = "beta_alpha_json") val betaAlphaJson: String,
+    @ColumnInfo(name = "beta_beta_json") val betaBetaJson: String,
+    @ColumnInfo(name = "rng_uniformity_z") val rngUniformityZ: Double,
+    @ColumnInfo(name = "rng_fairness_label") val rngFairnessLabel: String,
+    @ColumnInfo(name = "tilt_risk_score") val tiltRiskScore: Int,
+    @ColumnInfo(name = "dominant_intent") val dominantIntent: String,
+    @ColumnInfo(name = "calmness_label") val calmnessLabel: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+)
+
+@Entity(tableName = "agent_signals")
+data class AgentSignalEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "session_id") val sessionId: String?,
+    val title: String,
+    val detail: String,
+    val severity: String,
+    val intent: String,
+    val phase: String,
+    val confidence: Double,
+    @ColumnInfo(name = "action_advice") val actionAdvice: String,
+    @ColumnInfo(name = "created_at") val createdAt: String,
+)
+

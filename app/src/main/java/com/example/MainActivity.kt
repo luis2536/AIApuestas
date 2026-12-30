@@ -83,6 +83,8 @@ private fun TeleportTelemetryApp(viewModel: TelemetryViewModel = viewModel()) {
     val contracts by viewModel.contracts.collectAsStateWithLifecycle()
     val deliveries by viewModel.deliveries.collectAsStateWithLifecycle()
     val stats by viewModel.sessionStats.collectAsStateWithLifecycle()
+    val neuroSnapshot by viewModel.neuroSnapshot.collectAsStateWithLifecycle()
+    val storedAgentSignals by viewModel.storedAgentSignals.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.LIVE) }
 
@@ -181,9 +183,12 @@ private fun TeleportTelemetryApp(viewModel: TelemetryViewModel = viewModel()) {
                         when (currentTab) {
                             AppTab.LIVE -> BrowserLiveScreen(
                                 uiState = uiState,
+                                neuroSnapshot = neuroSnapshot,
                                 detections = detections,
                                 onUrlSubmitted = viewModel::updateBrowserUrl,
                                 onCaptureBitmap = viewModel::analyzeCapturedBitmap,
+                                onLiveFrameBitmap = viewModel::processLiveWatcherBitmap,
+                                onToggleLiveAgent = viewModel::toggleLiveAgentWatching,
                                 onToggleOverlay = viewModel::toggleOverlayOnPreview,
                                 onResetHeatmap = viewModel::resetHeatmap,
                             )
@@ -193,9 +198,13 @@ private fun TeleportTelemetryApp(viewModel: TelemetryViewModel = viewModel()) {
                                 sessions = sessions,
                                 rounds = rounds,
                                 stats = stats,
+                                neuroSnapshot = neuroSnapshot,
+                                agentSignals = storedAgentSignals,
                                 onCreateSession = viewModel::createSession,
                                 onSelectSession = viewModel::selectSession,
                                 onLogRound = viewModel::logObservedRound,
+                                onClearHistory = viewModel::clearCurrentSessionHistory,
+                                onResetNeuro = viewModel::resetNeuroDatabase,
                                 buildCsv = viewModel::buildExportCsv,
                                 buildJson = viewModel::buildExportJson,
                             )

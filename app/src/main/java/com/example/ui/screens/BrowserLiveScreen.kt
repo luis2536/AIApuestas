@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.net.Uri
+import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -34,18 +35,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -81,6 +89,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.local.FrameDetectionEntity
+import com.example.domain.NeuroAdaptiveSnapshot
+import com.example.domain.SignalSeverity
 import com.example.domain.TelemetryState
 import com.example.ui.TelemetryUiState
 import com.example.ui.components.FsmStatusBadge
@@ -92,20 +102,24 @@ import com.example.ui.theme.BgObsidian
 import com.example.ui.theme.DangerMagenta
 import com.example.ui.theme.PrimaryLime
 import com.example.ui.theme.SafeCyan
-import com.example.ui.theme.SecondaryPurpleBorder
 import com.example.ui.theme.SurfaceBorder
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.WarningAmber
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun BrowserLiveScreen(
     uiState: TelemetryUiState,
+    neuroSnapshot: NeuroAdaptiveSnapshot,
     detections: List<FrameDetectionEntity>,
     onUrlSubmitted: (String) -> Unit,
     onCaptureBitmap: (Bitmap) -> Unit,
+    onLiveFrameBitmap: (Bitmap) -> Unit,
+    onToggleLiveAgent: () -> Unit,
     onToggleOverlay: () -> Unit,
     onResetHeatmap: () -> Unit,
 ) {
@@ -115,6 +129,7 @@ fun BrowserLiveScreen(
     var urlText by remember(uiState.browserUrl) { mutableStateOf(uiState.browserUrl) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
+    var canGoForward by remember { mutableStateOf(false) }
     var pageProgress by remember { mutableIntStateOf(100) }
     var currentPageUrl by remember { mutableStateOf(uiState.browserUrl) }
     var captureError by remember { mutableStateOf<String?>(null) }
@@ -137,6 +152,36 @@ fun BrowserLiveScreen(
         }
     }
 
+    fun captureLiveBitmap(maxW: Int = 900): Bitmap? {
+        val wv = webViewRef ?: return null
+        if (wv.width <= 0 || wv.height <= 0) return null
+        return runCatching {
+            val scale = if (wv.width > maxW) maxW.toFloat() / wv.width.toFloat() else 1f
+            val bmpW = (wv.width * scale).toInt().coerceAtLeast(1)
+            val bmpH = (wv.height * scale).toInt().coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val canvas = AndroidCanvas(bmp)
+            canvas.scale(scale, scale)
+            wv.draw(canvas)
+            bmp
+        }.getOrNull()
+    }
+
+    fun captureManualWebView() {
+        val bmp = captureLiveBitmap(900)
+        if (bmp != null) {
+            captureError = null
+            onCaptureBitmap(bmp)
+        } else {
+            val fallback = uiState.selectedBitmap
+            if (fallback != null) {
+                onCaptureBitmap(fallback)
+            } else {
+                captureError = "Espera a que cargue la página o usa «Subir captura»."
+            }
+        }
+    }
+
     BackHandler(enabled = canGoBack) {
         webViewRef?.goBack()
     }
@@ -148,39 +193,21 @@ fun BrowserLiveScreen(
         }
     }
 
+    // Real-time live analyzer agent loop watching the embedded WebView every 2.2s
+    LaunchedEffect(uiState.isLiveAgentWatching) {
+        while (isActive && uiState.isLiveAgentWatching) {
+            val bmp = captureLiveBitmap(640)
+            if (bmp != null) {
+                onLiveFrameBitmap(bmp)
+            }
+            delay(2200L)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.stopLoading()
             webViewRef = null
-        }
-    }
-
-    fun captureLiveWebView() {
-        val wv = webViewRef
-        if (wv == null || wv.width <= 0 || wv.height <= 0) {
-            val fallback = uiState.selectedBitmap
-            if (fallback != null) {
-                onCaptureBitmap(fallback)
-            } else {
-                captureError = "Espera a que cargue la página o usa «Subir captura»."
-            }
-            return
-        }
-        runCatching {
-            val maxW = 900
-            val scale = if (wv.width > maxW) maxW.toFloat() / wv.width.toFloat() else 1f
-            val bmpW = (wv.width * scale).toInt().coerceAtLeast(1)
-            val bmpH = (wv.height * scale).toInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-            val canvas = AndroidCanvas(bmp)
-            canvas.scale(scale, scale)
-            wv.draw(canvas)
-            bmp
-        }.onSuccess { bmp ->
-            captureError = null
-            onCaptureBitmap(bmp)
-        }.onFailure {
-            captureError = "No se pudo capturar esta vista. Usa «Subir captura» desde tu galería."
         }
     }
 
@@ -207,7 +234,7 @@ fun BrowserLiveScreen(
                         color = TextPrimary,
                     )
                     Text(
-                        text = "1) Abre Google o el juego  ·  2) Juega  ·  3) Captura y analiza",
+                        text = "1) Abre Google o el juego  ·  2) Activa Agente en vivo  ·  3) Analiza",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                         maxLines = 1,
@@ -219,7 +246,7 @@ fun BrowserLiveScreen(
             }
         }
 
-        // URL Bar + Quick Navigation
+        // URL Bar + Full Navigation + Up/Down WebView Scroll Controls
         item {
             Surface(
                 color = SurfaceElevated,
@@ -277,11 +304,54 @@ fun BrowserLiveScreen(
                                 )
                             }
                             IconButton(
+                                onClick = { webViewRef?.goForward() },
+                                enabled = canGoForward,
+                                modifier = Modifier.testTag("btn_browser_forward"),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Adelante",
+                                    tint = if (canGoForward) TextPrimary else TextMuted.copy(alpha = 0.4f),
+                                )
+                            }
+                            IconButton(
                                 onClick = { webViewRef?.reload() },
                                 modifier = Modifier.testTag("btn_browser_reload"),
                             ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Recargar", tint = SafeCyan)
                             }
+                            IconButton(
+                                onClick = {
+                                    webViewRef?.let { wv ->
+                                        val step = (wv.height * 0.65f).toInt().coerceAtLeast(240)
+                                        wv.scrollBy(0, -step)
+                                    }
+                                },
+                                modifier = Modifier.testTag("btn_scroll_up"),
+                            ) {
+                                Icon(
+                                    Icons.Filled.KeyboardArrowUp,
+                                    contentDescription = "Subir página",
+                                    tint = PrimaryLime,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    webViewRef?.let { wv ->
+                                        val step = (wv.height * 0.65f).toInt().coerceAtLeast(240)
+                                        wv.scrollBy(0, step)
+                                    }
+                                },
+                                modifier = Modifier.testTag("btn_scroll_down"),
+                            ) {
+                                Icon(
+                                    Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = "Bajar página",
+                                    tint = PrimaryLime,
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(
                                 onClick = {
                                     urlText = "https://www.google.com"
@@ -291,20 +361,22 @@ fun BrowserLiveScreen(
                             ) {
                                 Text("Google", color = PrimaryLime, style = MaterialTheme.typography.labelLarge)
                             }
-                        }
-                        TextButton(
-                            onClick = {
-                                runCatching {
-                                    val target = currentPageUrl.ifBlank { uiState.browserUrl }
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target))
-                                    context.startActivity(intent)
-                                }
-                            },
-                            modifier = Modifier.testTag("btn_open_external"),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextMuted)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Abrir afuera", color = TextMuted, style = MaterialTheme.typography.labelMedium)
+                            IconButton(
+                                onClick = {
+                                    runCatching {
+                                        val target = currentPageUrl.ifBlank { uiState.browserUrl }
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target))
+                                        context.startActivity(intent)
+                                    }
+                                },
+                                modifier = Modifier.testTag("btn_open_external"),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = "Abrir afuera",
+                                    tint = TextMuted,
+                                )
+                            }
                         }
                     }
                     if (pageProgress in 1..99) {
@@ -319,7 +391,7 @@ fun BrowserLiveScreen(
             }
         }
 
-        // Main Embedded WebView Canvas (clean — no distracting ROI boxes over the game!)
+        // Main Embedded WebView Canvas (with nested-scroll touch handoff & zero distracting overlays)
         item {
             Box(
                 modifier = Modifier
@@ -327,7 +399,11 @@ fun BrowserLiveScreen(
                     .height(470.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xFF090B12))
-                    .border(1.dp, SurfaceBorder, RoundedCornerShape(16.dp)),
+                    .border(
+                        width = if (uiState.isLiveAgentWatching) 1.5.dp else 1.dp,
+                        color = if (uiState.isLiveAgentWatching) PrimaryLime.copy(alpha = 0.7f) else SurfaceBorder,
+                        shape = RoundedCornerShape(16.dp),
+                    ),
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize().testTag("embedded_webview"),
@@ -347,22 +423,27 @@ fun BrowserLiveScreen(
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+                            // Prevent outer LazyColumn from hijacking vertical scroll gestures inside the WebView
+                            setOnTouchListener { v, event ->
+                                if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
+                                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                                }
+                                false
+                            }
+
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?,
                                 ): Boolean {
                                     val scheme = request?.url?.scheme?.lowercase() ?: return true
-                                    return if (scheme == "http" || scheme == "https") {
-                                        false
-                                    } else {
-                                        true
-                                    }
+                                    return !(scheme == "http" || scheme == "https")
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
                                     canGoBack = view?.canGoBack() == true
+                                    canGoForward = view?.canGoForward() == true
                                     if (!url.isNullOrBlank()) {
                                         currentPageUrl = url
                                         urlText = url
@@ -382,31 +463,46 @@ fun BrowserLiveScreen(
             }
         }
 
-        // Primary One-Tap Actions
+        // Primary One-Tap Actions + Real-Time Live Agent Toggle
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PrimaryLimeButton(
-                    text = if (uiState.isAnalyzingVision) "Analizando..." else "Capturar y Analizar",
-                    icon = Icons.Filled.CameraAlt,
-                    testTag = "btn_capture_analyze",
-                    enabled = !isLocked && !uiState.isAnalyzingVision,
-                    modifier = Modifier.weight(1.3f),
-                    onClick = { captureLiveWebView() },
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PrimaryLimeButton(
+                        text = if (uiState.isAnalyzingVision) "Analizando..." else "Capturar y Analizar",
+                        icon = Icons.Filled.CameraAlt,
+                        testTag = "btn_capture_analyze",
+                        enabled = !isLocked && !uiState.isAnalyzingVision,
+                        modifier = Modifier.weight(1.25f),
+                        onClick = { captureManualWebView() },
+                    )
+                    SecondaryVioletButton(
+                        text = "Subir captura",
+                        icon = Icons.Filled.AddPhotoAlternate,
+                        testTag = "btn_pick_frame",
+                        enabled = !isLocked && !uiState.isAnalyzingVision,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            pickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                    )
+                }
+
                 SecondaryVioletButton(
-                    text = "Subir captura",
-                    icon = Icons.Filled.AddPhotoAlternate,
-                    testTag = "btn_pick_frame",
-                    enabled = !isLocked && !uiState.isAnalyzingVision,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        pickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
+                    text = if (uiState.isLiveAgentWatching) {
+                        "Grabando y vigilando (${uiState.liveFramesWatched}) · Tocar para pausar"
+                    } else {
+                        "Vigilar en vivo (Agente Analizador)"
                     },
+                    icon = if (uiState.isLiveAgentWatching) Icons.Filled.StopCircle else Icons.Filled.FiberManualRecord,
+                    testTag = "btn_toggle_live_agent",
+                    enabled = !isLocked,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onToggleLiveAgent,
                 )
             }
             captureError?.let { err ->
@@ -420,6 +516,134 @@ fun BrowserLiveScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = DangerMagenta,
                 )
+            }
+        }
+
+        // Real-Time Behavioral & Intent Analyzer Agent Card
+        item {
+            val tiltColor = when {
+                neuroSnapshot.tiltRiskScore >= 65 -> DangerMagenta
+                neuroSnapshot.tiltRiskScore >= 38 -> WarningAmber
+                else -> PrimaryLime
+            }
+            TelemetryCard(
+                borderColor = if (uiState.isLiveAgentWatching) PrimaryLime.copy(alpha = 0.65f) else SafeCyan.copy(alpha = 0.45f),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Psychology,
+                            contentDescription = null,
+                            tint = if (uiState.isLiveAgentWatching) PrimaryLime else SafeCyan,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "Agente Analizador en Tiempo Real",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = "${neuroSnapshot.levelTitle} · ${uiState.liveAgentPhase.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SafeCyan,
+                            )
+                        }
+                    }
+                    Surface(
+                        color = tiltColor.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, tiltColor.copy(alpha = 0.6f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(tiltColor),
+                            )
+                            Text(
+                                text = "Tensión ${neuroSnapshot.tiltRiskScore}%",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = tiltColor,
+                            )
+                        }
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { (neuroSnapshot.tiltRiskScore / 100f).coerceIn(0f, 1f) },
+                    color = tiltColor,
+                    trackColor = SurfaceBorder,
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                )
+
+                Text(
+                    text = "Intención principal: ${neuroSnapshot.dominantIntent.label} · ${neuroSnapshot.calmnessLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary,
+                )
+
+                if (uiState.liveAgentSignals.isEmpty()) {
+                    Text(
+                        text = "Activa «Vigilar en vivo» mientras juegas o navegas: el agente analiza cambios de pantalla, tu ritmo de juego, intención de riesgo y actualiza la Neuro-IA local automáticamente.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        uiState.liveAgentSignals.forEach { sig ->
+                            val sigColor = when (sig.severity) {
+                                SignalSeverity.CALM -> PrimaryLime
+                                SignalSeverity.CAUTION -> WarningAmber
+                                SignalSeverity.ALERT -> DangerMagenta
+                            }
+                            Surface(
+                                color = BgObsidian,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, sigColor.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = sig.title,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = sigColor,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = "${(sig.confidence * 100).toInt()}% · ${sig.timestampLabel}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextMuted,
+                                        )
+                                    }
+                                    Text(text = sig.detail, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                    Text(text = "Sugerencia: ${sig.actionAdvice}", style = MaterialTheme.typography.labelSmall, color = SafeCyan)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -524,7 +748,7 @@ fun BrowserLiveScreen(
                     )
                 } else {
                     Text(
-                        text = "Tip: Si quieres un resumen detallado con Gemini, pega tu clave temporal en la pestaña «IA». También puedes iniciar sesión en Google arriba; si Google bloquea la ventana interna, toca «Abrir afuera», toma captura del juego y súbela con «Subir captura».",
+                        text = "Tip: Usa los botones Subir/Bajar arriba para desplazarte por la página sin perder el encuadre del juego. Si quieres resumen con Gemini, pega tu clave temporal en la pestaña «IA».",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                     )

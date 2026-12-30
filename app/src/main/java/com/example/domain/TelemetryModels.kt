@@ -204,3 +204,59 @@ data class BackendHealthStatus(
     val requestsTotal: Long,
     val message: String,
 )
+
+enum class SignalSeverity(val label: String) {
+    CALM("Tranquilo"),
+    CAUTION("Cuidado"),
+    ALERT("Alerta"),
+}
+
+enum class LiveAgentPhase(val label: String) {
+    STANDBY("En espera"),
+    WATCHING("Vigilando pantalla"),
+    ROUND_ACTIVE("Ronda en curso"),
+    ROUND_REVEALED("Ronda revelada"),
+    NAVIGATING("Navegando web"),
+}
+
+enum class PlayerIntent(val label: String, val tip: String) {
+    CALM_EXPLORATION("Exploración tranquila", "Buen ritmo para observar el tablero sin apuros."),
+    STEADY_CONTROL("Ritmo controlado", "Apuestas constantes y dentro de tu límite."),
+    IMPULSE_PACE("Prisa o impulso", "Capturas o jugadas muy seguidas. Respira 10 segundos antes de seguir."),
+    LOSS_CHASING("Intentando recuperar", "Señal de aumento de riesgo tras una pérdida. Respeta tu tope."),
+    HIGH_CLIMB_AMBITION("Buscando fila alta", "Apuntando a multiplicadores altos (menor probabilidad). Cobra a tiempo."),
+    STOP_LOSS_NEAR("Cerca de tu límite", "Tu saldo bajó cerca de tu tope de pérdida configurado."),
+}
+
+data class RealTimeAgentSignal(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val severity: SignalSeverity,
+    val intent: PlayerIntent,
+    val phase: LiveAgentPhase,
+    val confidence: Double,
+    val actionAdvice: String,
+    val timestampLabel: String,
+)
+
+data class NeuroAdaptiveSnapshot(
+    val level: Int = 1,
+    val levelTitle: String = "Inicial",
+    val experiencePoints: Int = 0,
+    val nextLevelXp: Int = 15,
+    val samplesLearned: Int = 0,
+    val roundsLearned: Int = 0,
+    val visualAccuracyPct: Double = 62.0,
+    val emaBadPortalRatio: Double = 0.25,
+    val emaSafePortalRatio: Double = 0.15,
+    val betaAlphaZones: List<Double> = List(25) { 1.0 },
+    val betaBetaZones: List<Double> = List(25) { 1.0 },
+    val rngUniformityZScore: Double = 0.0,
+    val rngFairnessLabel: String = "Muestra inicial (aún reuniendo datos)",
+    val tiltRiskScore: Int = 12,
+    val dominantIntent: PlayerIntent = PlayerIntent.CALM_EXPLORATION,
+    val calmnessLabel: String = "Calma · Bajo riesgo",
+    val updatedAt: String = "",
+)
+

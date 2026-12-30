@@ -8,12 +8,17 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SessionDao {
     @Query("SELECT * FROM sessions ORDER BY created_at DESC")
     fun observeAll(): Flow<List<SessionEntity>>
+
+    @Query("SELECT * FROM sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun findById(sessionId: String): SessionEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(session: SessionEntity)
@@ -41,6 +46,9 @@ interface FrameDetectionDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(detection: FrameDetectionEntity)
+
+    @Query("DELETE FROM frame_detections WHERE session_id = :sessionId")
+    suspend fun clearBySession(sessionId: String)
 }
 
 @Dao
@@ -50,6 +58,9 @@ interface RoundDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(round: RoundEntity)
+
+    @Query("DELETE FROM rounds WHERE session_id = :sessionId")
+    suspend fun clearBySession(sessionId: String)
 }
 
 @Dao
@@ -70,6 +81,36 @@ interface DeliveryDao {
     suspend fun insert(delivery: ConnectorDeliveryEntity)
 }
 
+@Dao
+interface NeuroDao {
+    @Query("SELECT * FROM neuro_memory WHERE id = 'primary' LIMIT 1")
+    fun observePrimary(): Flow<NeuroMemoryEntity?>
+
+    @Query("SELECT * FROM neuro_memory WHERE id = 'primary' LIMIT 1")
+    suspend fun getPrimary(): NeuroMemoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: NeuroMemoryEntity)
+
+    @Query("DELETE FROM neuro_memory")
+    suspend fun clearAll()
+}
+
+@Dao
+interface AgentSignalDao {
+    @Query("SELECT * FROM agent_signals ORDER BY created_at DESC LIMIT 40")
+    fun observeRecent(): Flow<List<AgentSignalEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(signal: AgentSignalEntity)
+
+    @Query("DELETE FROM agent_signals WHERE session_id = :sessionId")
+    suspend fun clearBySession(sessionId: String)
+
+    @Query("DELETE FROM agent_signals")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         SessionEntity::class,
@@ -78,8 +119,10 @@ interface DeliveryDao {
         RoundEntity::class,
         SecolaiContractEntity::class,
         ConnectorDeliveryEntity::class,
+        NeuroMemoryEntity::class,
+        AgentSignalEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class TeleportDatabase : RoomDatabase() {
@@ -89,10 +132,57 @@ abstract class TeleportDatabase : RoomDatabase() {
     abstract fun roundDao(): RoundDao
     abstract fun contractDao(): ContractDao
     abstract fun deliveryDao(): DeliveryDao
+    abstract fun neuroDao(): NeuroDao
+    abstract fun agentSignalDao(): AgentSignalDao
 
     companion object {
         @Volatile
         private var instance: TeleportDatabase? = null
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS neuro_memory (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        level INTEGER NOT NULL,
+                        level_title TEXT NOT NULL,
+                        experience_points INTEGER NOT NULL,
+                        next_level_xp INTEGER NOT NULL,
+                        samples_learned INTEGER NOT NULL,
+                        rounds_learned INTEGER NOT NULL,
+                        visual_accuracy_pct REAL NOT NULL,
+                        ema_bad_ratio REAL NOT NULL,
+                        ema_safe_ratio REAL NOT NULL,
+                        beta_alpha_json TEXT NOT NULL,
+                        beta_beta_json TEXT NOT NULL,
+                        rng_uniformity_z REAL NOT NULL,
+                        rng_fairness_label TEXT NOT NULL,
+                        tilt_risk_score INTEGER NOT NULL,
+                        dominant_intent TEXT NOT NULL,
+                        calmness_label TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS agent_signals (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        session_id TEXT,
+                        title TEXT NOT NULL,
+                        detail TEXT NOT NULL,
+                        severity TEXT NOT NULL,
+                        intent TEXT NOT NULL,
+                        phase TEXT NOT NULL,
+                        confidence REAL NOT NULL,
+                        action_advice TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
 
         fun getInstance(context: Context): TeleportDatabase =
             instance ?: synchronized(this) {
@@ -100,7 +190,10 @@ abstract class TeleportDatabase : RoomDatabase() {
                     context.applicationContext,
                     TeleportDatabase::class.java,
                     "teleport_telemetry.db",
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
     }
 }

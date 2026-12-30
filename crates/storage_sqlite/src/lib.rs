@@ -1,8 +1,8 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use core_telemetry::{
-    compute_session_stats, BoardSize, ImpliedOdds, RiskBounds, RoundOutcome, RoundRecord,
-    SessionStats,
+    compute_session_stats, BoardSize, ImpliedOdds, NeuroMemoryState, PlayerIntent, RealTimeSignal,
+    RiskBounds, RoundOutcome, RoundRecord, SessionStats, SignalSeverity,
 };
 use secolai_johnson::secolai_johnson_contracts::Contract;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,20 @@ pub struct DeliveryLog {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredAgentSignal {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub title: String,
+    pub detail: String,
+    pub severity: String,
+    pub intent: String,
+    pub phase: String,
+    pub confidence: f64,
+    pub action_advice: String,
+    pub created_at: String,
+}
+
 impl TelemetryRepository {
     pub async fn connect(database_url: &str) -> Result<Self> {
         let pool = SqlitePoolOptions::new()
@@ -73,8 +87,10 @@ impl TelemetryRepository {
     }
 
     pub async fn run_migrations(&self) -> Result<()> {
-        let sql = include_str!("../../../migrations/0001_init.sql");
-        sqlx::raw_sql(sql).execute(&self.pool).await?;
+        let sql_init = include_str!("../../../migrations/0001_init.sql");
+        sqlx::raw_sql(sql_init).execute(&self.pool).await?;
+        let sql_neuro = include_str!("../../../migrations/0002_neuro_agents.sql");
+        sqlx::raw_sql(sql_neuro).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -558,6 +574,216 @@ impl TelemetryRepository {
             "stats": stats,
             "rounds": rounds,
         })))
+    }
+
+    pub async fn get_or_init_neuro_memory(&self) -> Result<NeuroMemoryState> {
+        let row = sqlx::query(
+            "SELECT id, level, level_title, experience_points, next_level_xp, samples_learned, \
+             rounds_learned, visual_accuracy_pct, ema_bad_ratio, ema_safe_ratio, \
+             beta_alpha_json, beta_beta_json, rng_uniformity_z, rng_fairness_label, \
+             tilt_risk_score, dominant_intent, calmness_label, updated_at \
+             FROM neuro_memory WHERE id = 'primary'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+
+        if let Some(r) = row {
+            let alpha_str: String = r.get("beta_alpha_json");
+            let beta_str: String = r.get("beta_beta_json");
+            let intent_str: String = r.get("dominant_intent");
+            let dominant_intent = match intent_str.as_str() {
+                "STEADY_CONTROL" => PlayerIntent::SteadyControl,
+                "IMPULSE_PACE" => PlayerIntent::ImpulsePace,
+                "LOSS_CHASING" => PlayerIntent::LossChasing,
+                "HIGH_CLIMB_AMBITION" => PlayerIntent::HighClimbAmbition,
+                "STOP_LOSS_NEAR" => PlayerIntent::StopLossNear,
+                _ => PlayerIntent::CalmExploration,
+            };
+            Ok(NeuroMemoryState {
+                id: r.get("id"),
+                level: r.get::<i64, _>("level").clamp(1, 10) as u8,
+                level_title: r.get("level_title"),
+                experience_points: r.get::<i64, _>("experience_points").max(0) as u32,
+                next_level_xp: r.get::<i64, _>("next_level_xp").max(1) as u32,
+                samples_learned: r.get::<i64, _>("samples_learned").max(0) as u32,
+                rounds_learned: r.get::<i64, _>("rounds_learned").max(0) as u32,
+                visual_accuracy_pct: r.get("visual_accuracy_pct"),
+                ema_bad_ratio: r.get("ema_bad_ratio"),
+                ema_safe_ratio: r.get("ema_safe_ratio"),
+                beta_alpha_zones: serde_json::from_str(&alpha_str).unwrap_or_else(|_| vec![1.0; 25]),
+                beta_beta_zones: serde_json::from_str(&beta_str).unwrap_or_else(|_| vec![1.0; 25]),
+                rng_uniformity_z: r.get("rng_uniformity_z"),
+                rng_fairness_label: r.get("rng_fairness_label"),
+                tilt_risk_score: r.get::<i64, _>("tilt_risk_score").clamp(0, 100) as u8,
+                dominant_intent,
+                calmness_label: r.get("calmness_label"),
+                updated_at: r.get("updated_at"),
+            })
+        } else {
+            let fresh = NeuroMemoryState::default();
+            self.save_neuro_memory(&fresh).await?;
+            Ok(fresh)
+        }
+    }
+
+    pub async fn save_neuro_memory(&self, state: &NeuroMemoryState) -> Result<()> {
+        let alpha_json = serde_json::to_string(&state.beta_alpha_zones)?;
+        let beta_json = serde_json::to_string(&state.beta_beta_zones)?;
+        let intent_str = match state.dominant_intent {
+            PlayerIntent::CalmExploration => "CALM_EXPLORATION",
+            PlayerIntent::SteadyControl => "STEADY_CONTROL",
+            PlayerIntent::ImpulsePace => "IMPULSE_PACE",
+            PlayerIntent::LossChasing => "LOSS_CHASING",
+            PlayerIntent::HighClimbAmbition => "HIGH_CLIMB_AMBITION",
+            PlayerIntent::StopLossNear => "STOP_LOSS_NEAR",
+        };
+        sqlx::query(
+            "INSERT INTO neuro_memory (id, level, level_title, experience_points, next_level_xp, \
+             samples_learned, rounds_learned, visual_accuracy_pct, ema_bad_ratio, ema_safe_ratio, \
+             beta_alpha_json, beta_beta_json, rng_uniformity_z, rng_fairness_label, \
+             tilt_risk_score, dominant_intent, calmness_label, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET \
+               level = excluded.level, \
+               level_title = excluded.level_title, \
+               experience_points = excluded.experience_points, \
+               next_level_xp = excluded.next_level_xp, \
+               samples_learned = excluded.samples_learned, \
+               rounds_learned = excluded.rounds_learned, \
+               visual_accuracy_pct = excluded.visual_accuracy_pct, \
+               ema_bad_ratio = excluded.ema_bad_ratio, \
+               ema_safe_ratio = excluded.ema_safe_ratio, \
+               beta_alpha_json = excluded.beta_alpha_json, \
+               beta_beta_json = excluded.beta_beta_json, \
+               rng_uniformity_z = excluded.rng_uniformity_z, \
+               rng_fairness_label = excluded.rng_fairness_label, \
+               tilt_risk_score = excluded.tilt_risk_score, \
+               dominant_intent = excluded.dominant_intent, \
+               calmness_label = excluded.calmness_label, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(&state.id)
+        .bind(i64::from(state.level))
+        .bind(&state.level_title)
+        .bind(i64::from(state.experience_points))
+        .bind(i64::from(state.next_level_xp))
+        .bind(i64::from(state.samples_learned))
+        .bind(i64::from(state.rounds_learned))
+        .bind(state.visual_accuracy_pct)
+        .bind(state.ema_bad_ratio)
+        .bind(state.ema_safe_ratio)
+        .bind(&alpha_json)
+        .bind(&beta_json)
+        .bind(state.rng_uniformity_z)
+        .bind(&state.rng_fairness_label)
+        .bind(i64::from(state.tilt_risk_score))
+        .bind(intent_str)
+        .bind(&state.calmness_label)
+        .bind(&state.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn reset_neuro_memory(&self) -> Result<NeuroMemoryState> {
+        sqlx::query("DELETE FROM agent_signals")
+            .execute(&self.pool)
+            .await?;
+        let fresh = NeuroMemoryState::default();
+        self.save_neuro_memory(&fresh).await?;
+        Ok(fresh)
+    }
+
+    pub async fn insert_agent_signal(
+        &self,
+        session_id: Option<&str>,
+        sig: &RealTimeSignal,
+    ) -> Result<()> {
+        let severity_str = match sig.severity {
+            SignalSeverity::Calm => "CALM",
+            SignalSeverity::Caution => "CAUTION",
+            SignalSeverity::Alert => "ALERT",
+        };
+        let intent_str = match sig.intent {
+            PlayerIntent::CalmExploration => "CALM_EXPLORATION",
+            PlayerIntent::SteadyControl => "STEADY_CONTROL",
+            PlayerIntent::ImpulsePace => "IMPULSE_PACE",
+            PlayerIntent::LossChasing => "LOSS_CHASING",
+            PlayerIntent::HighClimbAmbition => "HIGH_CLIMB_AMBITION",
+            PlayerIntent::StopLossNear => "STOP_LOSS_NEAR",
+        };
+        let phase_str = format!("{:?}", sig.phase);
+        sqlx::query(
+            "INSERT INTO agent_signals (id, session_id, title, detail, severity, intent, phase, \
+             confidence, action_advice, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&sig.id)
+        .bind(session_id)
+        .bind(&sig.title)
+        .bind(&sig.detail)
+        .bind(severity_str)
+        .bind(intent_str)
+        .bind(&phase_str)
+        .bind(sig.confidence)
+        .bind(&sig.action_advice)
+        .bind(&sig.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_agent_signals(&self, limit: i64) -> Result<Vec<StoredAgentSignal>> {
+        let rows = sqlx::query(
+            "SELECT id, session_id, title, detail, severity, intent, phase, confidence, \
+             action_advice, created_at FROM agent_signals ORDER BY created_at DESC LIMIT ?",
+        )
+        .bind(limit.clamp(1, 200))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| StoredAgentSignal {
+                id: r.get("id"),
+                session_id: r.get("session_id"),
+                title: r.get("title"),
+                detail: r.get("detail"),
+                severity: r.get("severity"),
+                intent: r.get("intent"),
+                phase: r.get("phase"),
+                confidence: r.get("confidence"),
+                action_advice: r.get("action_advice"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn clear_session_history(&self, session_id: &str) -> Result<Option<f64>> {
+        let Some(session) = self.find_session(session_id).await? else {
+            return Ok(None);
+        };
+        sqlx::query("DELETE FROM rounds WHERE session_id = ?")
+            .bind(session_id)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM frame_detections WHERE session_id = ?")
+            .bind(session_id)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM agent_signals WHERE session_id = ?")
+            .bind(session_id)
+            .execute(&self.pool)
+            .await?;
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "UPDATE sessions SET current_bankroll = ?, status = 'IDLE', updated_at = ? WHERE id = ?",
+        )
+        .bind(session.initial_bankroll)
+        .bind(&now)
+        .bind(session_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(Some(session.initial_bankroll))
     }
 
     pub fn pool(&self) -> &SqlitePool {

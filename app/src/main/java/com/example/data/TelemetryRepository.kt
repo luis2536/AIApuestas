@@ -2,8 +2,10 @@ package com.example.data
 
 import android.graphics.Bitmap
 import android.util.Base64
+import com.example.data.local.AgentSignalEntity
 import com.example.data.local.ConnectorDeliveryEntity
 import com.example.data.local.FrameDetectionEntity
+import com.example.data.local.NeuroMemoryEntity
 import com.example.data.local.RoiCalibrationEntity
 import com.example.data.local.RoundEntity
 import com.example.data.local.SecolaiContractEntity
@@ -13,10 +15,14 @@ import com.example.domain.BackendHealthStatus
 import com.example.domain.ConnectorSecurity
 import com.example.domain.GeminiProbeResult
 import com.example.domain.GeminiVisionReport
+import com.example.domain.NeuroAdaptiveSnapshot
+import com.example.domain.PlayerIntent
+import com.example.domain.RealTimeAgentSignal
 import com.example.domain.RiskBounds
 import com.example.domain.SecolaiJohnsonEngine
 import com.example.domain.VaultSessionConfig
 import com.example.domain.VisualPortalScan
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -50,6 +56,108 @@ class TeleportRepository(private val db: TeleportDatabase) {
         db.frameDetectionDao().observeBySession(sessionId)
     fun observeContracts(): Flow<List<SecolaiContractEntity>> = db.contractDao().observeAll()
     fun observeDeliveries(): Flow<List<ConnectorDeliveryEntity>> = db.deliveryDao().observeRecent()
+    fun observeAgentSignals(): Flow<List<AgentSignalEntity>> = db.agentSignalDao().observeRecent()
+
+    fun observeNeuroSnapshot(): Flow<NeuroAdaptiveSnapshot> =
+        db.neuroDao().observePrimary().map { entity ->
+            entity?.toDomain() ?: NeuroAdaptiveSnapshot(updatedAt = nowIso())
+        }
+
+    suspend fun getCurrentNeuroSnapshot(): NeuroAdaptiveSnapshot =
+        db.neuroDao().getPrimary()?.toDomain() ?: NeuroAdaptiveSnapshot(updatedAt = nowIso())
+
+    suspend fun saveNeuroSnapshot(snapshot: NeuroAdaptiveSnapshot) {
+        val alphas = JSONArray().apply { snapshot.betaAlphaZones.forEach { put(it) } }.toString()
+        val betas = JSONArray().apply { snapshot.betaBetaZones.forEach { put(it) } }.toString()
+        db.neuroDao().upsert(
+            NeuroMemoryEntity(
+                id = "primary",
+                level = snapshot.level,
+                levelTitle = snapshot.levelTitle,
+                experiencePoints = snapshot.experiencePoints,
+                nextLevelXp = snapshot.nextLevelXp,
+                samplesLearned = snapshot.samplesLearned,
+                roundsLearned = snapshot.roundsLearned,
+                visualAccuracyPct = snapshot.visualAccuracyPct,
+                emaBadRatio = snapshot.emaBadPortalRatio,
+                emaSafeRatio = snapshot.emaSafePortalRatio,
+                betaAlphaJson = alphas,
+                betaBetaJson = betas,
+                rngUniformityZ = snapshot.rngUniformityZScore,
+                rngFairnessLabel = snapshot.rngFairnessLabel,
+                tiltRiskScore = snapshot.tiltRiskScore,
+                dominantIntent = snapshot.dominantIntent.name,
+                calmnessLabel = snapshot.calmnessLabel,
+                updatedAt = snapshot.updatedAt.ifBlank { nowIso() },
+            ),
+        )
+    }
+
+    suspend fun recordAgentSignal(sessionId: String?, signal: RealTimeAgentSignal) {
+        db.agentSignalDao().insert(
+            AgentSignalEntity(
+                id = signal.id,
+                sessionId = sessionId,
+                title = signal.title,
+                detail = signal.detail,
+                severity = signal.severity.name,
+                intent = signal.intent.name,
+                phase = signal.phase.name,
+                confidence = signal.confidence,
+                actionAdvice = signal.actionAdvice,
+                createdAt = nowIso(),
+            ),
+        )
+    }
+
+    suspend fun clearSessionHistory(sessionId: String): Double {
+        db.roundDao().clearBySession(sessionId)
+        db.frameDetectionDao().clearBySession(sessionId)
+        db.agentSignalDao().clearBySession(sessionId)
+        val existing = db.sessionDao().findById(sessionId)
+        val restoredBankroll = existing?.initialBankroll ?: 1000.0
+        db.sessionDao().updateBankrollAndStatus(sessionId, restoredBankroll, "IDLE", nowIso())
+        return restoredBankroll
+    }
+
+    suspend fun resetNeuroLearning() {
+        db.neuroDao().clearAll()
+        db.agentSignalDao().clearAll()
+        saveNeuroSnapshot(NeuroAdaptiveSnapshot(updatedAt = nowIso()))
+    }
+
+    private fun NeuroMemoryEntity.toDomain(): NeuroAdaptiveSnapshot {
+        val alphaList = parseDoubleArray(betaAlphaJson, 25, 1.0)
+        val betaList = parseDoubleArray(betaBetaJson, 25, 1.0)
+        val intentEnum = runCatching { PlayerIntent.valueOf(dominantIntent) }
+            .getOrDefault(PlayerIntent.CALM_EXPLORATION)
+        return NeuroAdaptiveSnapshot(
+            level = level,
+            levelTitle = levelTitle,
+            experiencePoints = experiencePoints,
+            nextLevelXp = nextLevelXp,
+            samplesLearned = samplesLearned,
+            roundsLearned = roundsLearned,
+            visualAccuracyPct = visualAccuracyPct,
+            emaBadPortalRatio = emaBadRatio,
+            emaSafePortalRatio = emaSafeRatio,
+            betaAlphaZones = alphaList,
+            betaBetaZones = betaList,
+            rngUniformityZScore = rngUniformityZ,
+            rngFairnessLabel = rngFairnessLabel,
+            tiltRiskScore = tiltRiskScore,
+            dominantIntent = intentEnum,
+            calmnessLabel = calmnessLabel,
+            updatedAt = updatedAt,
+        )
+    }
+
+    private fun parseDoubleArray(raw: String, size: Int, fallback: Double): List<Double> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(size) { idx -> if (idx < arr.length()) arr.optDouble(idx, fallback) else fallback }
+        }.getOrElse { List(size) { fallback } }
+    }
 
     fun nowIso(): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)

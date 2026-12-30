@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -19,13 +20,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
@@ -42,8 +51,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.local.AgentSignalEntity
 import com.example.data.local.RoundEntity
 import com.example.data.local.SessionEntity
+import com.example.domain.NeuroAdaptiveSnapshot
 import com.example.domain.RoundOutcome
 import com.example.domain.SessionStats
 import com.example.domain.TelemetryState
@@ -53,6 +64,7 @@ import com.example.ui.components.PrimaryLimeButton
 import com.example.ui.components.SecondaryVioletButton
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TelemetryHeroHeader
+import com.example.ui.theme.BgObsidian
 import com.example.ui.theme.DangerMagenta
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.PrimaryLime
@@ -61,9 +73,11 @@ import com.example.ui.theme.SecondaryPurpleBorder
 import com.example.ui.theme.SecondaryPurpleFill
 import com.example.ui.theme.SurfaceBorder
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfaceSlate
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.WarningAmber
+import java.util.Locale
 
 @Composable
 fun TelemetryHistoryScreen(
@@ -71,9 +85,13 @@ fun TelemetryHistoryScreen(
     sessions: List<SessionEntity>,
     rounds: List<RoundEntity>,
     stats: SessionStats,
+    neuroSnapshot: NeuroAdaptiveSnapshot,
+    agentSignals: List<AgentSignalEntity>,
     onCreateSession: (String, Double) -> Unit,
     onSelectSession: (SessionEntity) -> Unit,
     onLogRound: (Double, Int, RoundOutcome, Double?, String) -> Unit,
+    onClearHistory: () -> Unit,
+    onResetNeuro: () -> Unit,
     buildCsv: () -> String,
     buildJson: () -> String,
 ) {
@@ -83,6 +101,8 @@ fun TelemetryHistoryScreen(
     var roundStake by remember { mutableStateOf("5") }
     var roundSteps by remember { mutableStateOf("1") }
     var selectedOutcome by remember { mutableStateOf(RoundOutcome.WIN) }
+    var confirmClearDialog by remember { mutableStateOf(false) }
+    var confirmResetNeuroDialog by remember { mutableStateOf(false) }
 
     fun shareText(title: String, body: String, mime: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -91,6 +111,66 @@ fun TelemetryHistoryScreen(
             putExtra(Intent.EXTRA_TEXT, body)
         }
         context.startActivity(Intent.createChooser(intent, title))
+    }
+
+    if (confirmClearDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmClearDialog = false },
+            containerColor = SurfaceSlate,
+            titleContentColor = TextPrimary,
+            textContentColor = TextMuted,
+            title = { Text("¿Borrar historial de esta sesión?") },
+            text = {
+                Text("Se eliminarán las rondas, capturas y señales guardadas de la sesión actual y se restaurará tu saldo inicial.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearDialog = false
+                        onClearHistory()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = DangerMagenta),
+                    modifier = Modifier.testTag("btn_confirm_clear_history"),
+                ) {
+                    Text("Sí, borrar historial")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearDialog = false }) {
+                    Text("Cancelar", color = TextPrimary)
+                }
+            },
+        )
+    }
+
+    if (confirmResetNeuroDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmResetNeuroDialog = false },
+            containerColor = SurfaceSlate,
+            titleContentColor = TextPrimary,
+            textContentColor = TextMuted,
+            title = { Text("¿Reiniciar aprendizaje Neuro-IA?") },
+            text = {
+                Text("La memoria adaptativa volverá a Nivel 1 y empezará a calibrarse desde cero con tus nuevas rondas y capturas.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmResetNeuroDialog = false
+                        onResetNeuro()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = WarningAmber),
+                    modifier = Modifier.testTag("btn_confirm_reset_neuro"),
+                ) {
+                    Text("Sí, reiniciar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetNeuroDialog = false }) {
+                    Text("Cancelar", color = TextPrimary)
+                }
+            },
+        )
     }
 
     LazyColumn(
@@ -102,10 +182,121 @@ fun TelemetryHistoryScreen(
         item {
             Spacer(modifier = Modifier.height(6.dp))
             TelemetryHeroHeader(
-                title = "Mi Historial",
-                subtitle = "Resumen claro de cómo va tu sesión (solo datos reales guardados)",
+                title = "Mi Historial y Neuro-IA",
+                subtitle = "Base de aprendizaje local: Guía + Historial para afinar análisis e intenciones",
                 state = uiState.fsmState,
             )
+        }
+
+        // Neuro-Adaptive Database Card + Clear History / Reset Learning
+        item {
+            val xpProgress = if (neuroSnapshot.nextLevelXp > 0) {
+                (neuroSnapshot.experiencePoints.toFloat() / neuroSnapshot.nextLevelXp.toFloat()).coerceIn(0.05f, 1f)
+            } else {
+                0.1f
+            }
+            TelemetryCard(borderColor = SafeCyan.copy(alpha = 0.65f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        androidx.compose.material3.Icon(
+                            imageVector = Icons.Filled.Psychology,
+                            contentDescription = null,
+                            tint = PrimaryLime,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "Base de Datos Neuro-IA",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = "${neuroSnapshot.levelTitle} · ${neuroSnapshot.experiencePoints}/${neuroSnapshot.nextLevelXp} XP",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PrimaryLime,
+                            )
+                        }
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { xpProgress },
+                    color = PrimaryLime,
+                    trackColor = SurfaceBorder,
+                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile(
+                        label = "Precisión visual",
+                        value = String.format(Locale.US, "%.0f%%", neuroSnapshot.visualAccuracyPct),
+                        accent = PrimaryLime,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Pantallas",
+                        value = neuroSnapshot.samplesLearned.toString(),
+                        accent = SafeCyan,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Rondas IA",
+                        value = neuroSnapshot.roundsLearned.toString(),
+                        accent = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Surface(
+                    color = BgObsidian,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Auditoría RNG (Z = ${String.format(Locale.US, "%+.2f", neuroSnapshot.rngUniformityZScore)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SafeCyan,
+                        )
+                        Text(
+                            text = neuroSnapshot.rngFairnessLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = "Estado emocional detectado: ${neuroSnapshot.dominantIntent.label} · ${neuroSnapshot.calmnessLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                        )
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryVioletButton(
+                        text = "Borrar historial",
+                        icon = Icons.Filled.DeleteForever,
+                        testTag = "btn_clear_history",
+                        modifier = Modifier.weight(1f),
+                        onClick = { confirmClearDialog = true },
+                    )
+                    SecondaryVioletButton(
+                        text = "Reiniciar IA",
+                        icon = Icons.Filled.RestartAlt,
+                        testTag = "btn_reset_neuro",
+                        modifier = Modifier.weight(1f),
+                        onClick = { confirmResetNeuroDialog = true },
+                    )
+                }
+            }
         }
 
         // Plain-Spanish Stats Grid
@@ -159,7 +350,7 @@ fun TelemetryHistoryScreen(
             TelemetryCard {
                 Text("Anotar una ronda", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Text(
-                    text = "Anota cuánto apostaste y si ganaste o perdiste para llevar tu cuenta exacta.",
+                    text = "Anota cuánto apostaste y si ganaste o perdiste para entrenar la Neuro-IA y cuidar tu saldo.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted,
                 )
@@ -346,6 +537,39 @@ fun TelemetryHistoryScreen(
                                 ),
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        if (agentSignals.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Últimos señalamientos del agente en vivo",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = WarningAmber,
+                )
+            }
+            items(agentSignals.take(6), key = { it.id }) { sig ->
+                val badgeColor = when (sig.severity) {
+                    "ALERT" -> DangerMagenta
+                    "CAUTION" -> WarningAmber
+                    else -> PrimaryLime
+                }
+                Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "${sig.title} · ${sig.phase}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = badgeColor,
+                        )
+                        Text(text = sig.detail, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                        Text(text = "Sugerencia: ${sig.actionAdvice}", style = MaterialTheme.typography.labelSmall, color = SafeCyan)
                     }
                 }
             }
